@@ -3,6 +3,7 @@ using Dreamteck.Splines;
 using VContainer;
 using Common.Runtime.StateMachine;
 using Common.Runtime;
+using Game.Road.Runtime.Components;
 
 namespace Enemies.Biker.Runtime
 {
@@ -45,8 +46,8 @@ namespace Enemies.Biker.Runtime
         public float PlayerSpeed { get; private set; }
         public float DistanceToPlayer { get; private set; } 
 
-        public RoadSegmentView CurrentRoad { get; private set; }
-        public RoadSegmentView PlayerRoad { get; private set; }
+        public RoadPathNode CurrentRoad { get; private set; }
+        public RoadPathNode PlayerRoad { get; private set; }
         
         public int TargetLane { get; private set; }
         public int PlayerLane { get; private set; }
@@ -94,7 +95,7 @@ namespace Enemies.Biker.Runtime
             CurrentRoad = FindClosestRoad(transform.position);
             PlayerRoad = FindClosestRoad(_playerTransform.position);
 
-            int startLanes = CurrentRoad != null ? Mathf.Max(1, CurrentRoad.laneCount) : 1;
+            int startLanes = CurrentRoad != null ? Mathf.Max(1, CurrentRoad.LaneCount) : 1;
             TargetLane = Random.Range(0, startLanes);
             EffectiveDistanceOffset = ParallelDistanceOffset;
 
@@ -148,7 +149,7 @@ namespace Enemies.Biker.Runtime
 		
         private void UpdateLaneLogic(SplineSample playerSample)
         {
-            int laneCount = Mathf.Max(1, CurrentRoad.laneCount);
+            int laneCount = Mathf.Max(1, CurrentRoad.LaneCount);
             
             if (TargetLane >= laneCount) TargetLane = laneCount - 1;
 
@@ -197,7 +198,7 @@ namespace Enemies.Biker.Runtime
 
         public float GetLaneCenter(int laneIndex)
         {
-            int laneCount = Mathf.Max(1, CurrentRoad.laneCount);
+            int laneCount = Mathf.Max(1, CurrentRoad.LaneCount);
             laneIndex = Mathf.Clamp(laneIndex, 0, laneCount - 1);
             
             float totalWidth = laneCount * LaneWidth;
@@ -205,10 +206,10 @@ namespace Enemies.Biker.Runtime
             return startOffset + (laneIndex * LaneWidth);
         }
 
-        private RoadSegmentView FindClosestRoad(Vector3 targetPosition)
+        private RoadPathNode FindClosestRoad(Vector3 targetPosition)
         {
-            RoadSegmentView[] allRoads = Object.FindObjectsByType<RoadSegmentView>(FindObjectsSortMode.None);
-            RoadSegmentView closestRoad = null;
+            RoadPathNode[] allRoads = Object.FindObjectsByType<RoadPathNode>(FindObjectsSortMode.None);
+            RoadPathNode closestRoad = null;
             float minDistance = float.MaxValue;
 
             foreach (var road in allRoads)
@@ -225,13 +226,13 @@ namespace Enemies.Biker.Runtime
             return closestRoad;
         }
 
-        private RoadSegmentView CheckRoadTransition(RoadSegmentView road, Vector3 pos)
+        private RoadPathNode CheckRoadTransition(RoadPathNode road, Vector3 pos)
         {
             if (road == null) return null;
             SplineSample sample = road.spline.Project(pos);
 
-            if (sample.percent >= 0.99f && road.nextRoad != null) return road.nextRoad;
-            if (sample.percent <= 0.01f && road.previousRoad != null) return road.previousRoad;
+            if (sample.percent >= 0.99f && road.NextPath != null) return road.NextPath as RoadPathNode;
+            if (sample.percent <= 0.01f && road.PreviousPath != null) return road.PreviousPath as RoadPathNode;
 
             return road; 
         }
@@ -247,8 +248,8 @@ namespace Enemies.Biker.Runtime
                 return;
             }
 
-            float dist = CurrentRoad.roadLength - enemyDistOnSpline;
-            RoadSegmentView curr = CurrentRoad.nextRoad;
+            float dist = CurrentRoad.Length - enemyDistOnSpline;
+            RoadPathNode curr = CurrentRoad.NextPath as RoadPathNode;
             int maxDepth = 20; 
             
             while (curr != null && maxDepth > 0)
@@ -258,24 +259,24 @@ namespace Enemies.Biker.Runtime
                     DistanceToPlayer = dist + playerDistOnSpline;
                     return;
                 }
-                dist += curr.roadLength;
-                curr = curr.nextRoad;
+                dist += curr.Length;
+                curr = curr.NextPath as RoadPathNode;
                 maxDepth--;
             }
 
             dist = -enemyDistOnSpline;
-            curr = CurrentRoad.previousRoad;
+            curr = CurrentRoad.PreviousPath as RoadPathNode;
             maxDepth = 20;
 
             while (curr != null && maxDepth > 0)
             {
                 if (curr == PlayerRoad)
                 {
-                    DistanceToPlayer = dist - (curr.roadLength - playerDistOnSpline);
+                    DistanceToPlayer = dist - (curr.Length - playerDistOnSpline);
                     return;
                 }
-                dist -= curr.roadLength;
-                curr = curr.previousRoad;
+                dist -= curr.Length;
+                curr = curr.PreviousPath as RoadPathNode;
                 maxDepth--;
             }
 

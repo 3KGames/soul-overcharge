@@ -1,10 +1,14 @@
 using System.Collections.Generic;
+using System.Linq;
 using Common.Runtime;
 using Enemies;
 using Game.Common.Runtime;
 using Game.Enemies;
 using Game.Enemies.Vehicle;
 using Game.Enemies.Behavior;
+using Game.Level.Runtime.Config;
+using Game.Level.Runtime.Segments;
+using Game.Road.Runtime.Components;
 using UnityEngine;
 using VContainer;
 using VContainer.Unity;
@@ -24,64 +28,31 @@ namespace Game.Level.Runtime
 		[Range(0f, 1f)]
 		public float globalSpawnChance = 1f;
 
-		[Header("Despawn Settings")]
-		[Tooltip("Дистанция от игрока, при превышении которой Biker и SoulVOZ будут деспавниться")]
-		public float despawnDistance = 150f;
-
 		private EnemySpawnPoint[] _spawnPoints;
 		private readonly List<SpawnedEnemyData> _spawnedEnemies = new();
 		private bool _hasSpawned;
     
 		private LifetimeScope _parentScope;
-		private PlayerTracker _playerTracker;
-		private RoadSegmentView _entryView;
-		private RoadSegment _roadSegment;
+		private RoadPathNode _entryView;
+		private MapRegion _roadSegment;
 
 		[Inject]
-		public void Construct(LifetimeScope parentScope, PlayerTracker playerTracker)
+		public void Construct(LifetimeScope parentScope)
 		{
 			_parentScope = parentScope;
-			_playerTracker = playerTracker;
 		}
 
 		private void Awake()
 		{
 			_spawnPoints = GetComponentsInChildren<EnemySpawnPoint>();
-			_roadSegment = GetComponent<RoadSegment>();
+			_roadSegment = GetComponent<MapRegion>();
 			if (_roadSegment != null)
-				_entryView = _roadSegment.roadView;
-
-			var generator = FindObjectOfType<RoadGenerator>();
-			if (generator != null)
-				generator.SegmentRemoved += OnSegmentRemoved;
+				_entryView = _roadSegment.GetEntryViews().FirstOrDefault();
 
 			if (_spawnPoints.Length == 0)
 				Debug.LogWarning($"[TrackEnemySpawner] На {gameObject.name} нет EnemySpawnPoint!", this);
 			if (_entryView == null)
-				Debug.LogWarning($"[TrackEnemySpawner] На {gameObject.name} нет roadView в RoadSegment!", this);
-		}
-
-		private void OnDestroy()
-		{
-			var generator = FindObjectOfType<RoadGenerator>();
-			if (generator != null)
-				generator.SegmentRemoved -= OnSegmentRemoved;
-		}
-
-		private void OnSegmentRemoved(RoadSegment segment)
-		{
-			if (segment != _roadSegment) return;
-
-			Debug.Log($"[TrackEnemySpawner] SegmentRemoved: segment={segment.name}, resident enemies={_roadSegment.ResidentEnemies.Count}");
-
-			var enemiesToDespawn = new List<EnemyVehicleController>(_roadSegment.ResidentEnemies);
-			foreach (var vehicle in enemiesToDespawn)
-			{
-				vehicle.OnSegmentChanged -= HandleEnemySegmentChanged;
-				vehicle.Despawn();
-				Debug.Log($"[TrackEnemySpawner] Despawned enemy {vehicle.name} from destroyed segment");
-			}
-			_roadSegment.ResidentEnemies.Clear();
+				Debug.LogWarning($"[TrackEnemySpawner] На {gameObject.name} нет entry view в MapRegion!", this);
 		}
 
 		public void TrySpawnEnemies()
@@ -118,10 +89,10 @@ namespace Game.Level.Runtime
 
 			vehicle.InitializeOnRoad(roadPath, lane, startDistance, profile);
 
-			var segment = (roadPath as RoadSegmentView)?.Segment;
+			var segment = (roadPath as Component)?.GetComponentInParent<MapRegion>();
 			if (segment == null)
 			{
-				Debug.LogWarning($"[TrackEnemySpawner] InitializeEnemy: roadPath is not a RoadSegmentView or has no Segment! roadPath={roadPath?.GetType().Name}");
+				Debug.LogWarning($"[TrackEnemySpawner] InitializeEnemy: roadPath has no MapRegion! roadPath={roadPath?.GetType().Name}");
 			}
 			else
 			{
@@ -134,19 +105,17 @@ namespace Game.Level.Runtime
 
 		private void HandleEnemySegmentChanged(EnemyVehicleController vehicle, IRoadPath oldPath, IRoadPath newPath)
 		{
-			var oldSeg = (oldPath as RoadSegmentView)?.Segment;
-			var newSeg = (newPath as RoadSegmentView)?.Segment;
+			var oldSeg = (oldPath as Component)?.GetComponentInParent<MapRegion>();
+			var newSeg = (newPath as Component)?.GetComponentInParent<MapRegion>();
 
 			if (oldSeg != null && oldSeg != newSeg)
 			{
 				oldSeg.UnregisterEnemy(vehicle);
-				Debug.Log($"[TrackEnemySpawner] Enemy {vehicle.name} unregistered from segment {oldSeg.name}");
 			}
 
 			if (newSeg != null)
 			{
 				newSeg.RegisterEnemy(vehicle);
-				Debug.Log($"[TrackEnemySpawner] Enemy {vehicle.name} registered to segment {newSeg.name}");
 			}
 		}
 
@@ -179,7 +148,7 @@ namespace Game.Level.Runtime
 					prefab, point.transform.position, point.transform.rotation, null);
 			}
 
-			RoadSegmentView spawnView = _entryView;
+			RoadPathNode spawnView = _entryView;
 			 
 			Debug.Log($"[TrackEnemySpawner] Spawn: point={point.name} spawnView={spawnView != null} enemy={enemy != null}");
 			 
@@ -203,6 +172,9 @@ namespace Game.Level.Runtime
 				else if (enemy.TryGetComponent<EnemyController>(out var legacyCtrl))
 				{
 					legacyCtrl.InitializeWithSegment(spawnView);
+					// Track ONLY static/legacy enemies in _spawnedEnemies
+					EnemyTag tag = GetTagForPrefab(prefab);
+					_spawnedEnemies.Add(new SpawnedEnemyData { Instance = enemy, Tag = tag });
 				}
 				else
 				{
@@ -213,13 +185,11 @@ namespace Game.Level.Runtime
 			{
 				Debug.LogError($"[TrackEnemySpawner] SKIP init: enemy={enemy != null} spawnView={spawnView != null}");
 			}
-
-			EnemyTag tag = GetTagForPrefab(prefab);
-			_spawnedEnemies.Add(new SpawnedEnemyData { Instance = enemy, Tag = tag });
 		}
 
 		public void DespawnEnemies()
 		{
+			// 1. Despawn static/legacy enemies from _spawnedEnemies
 			for (int i = _spawnedEnemies.Count - 1; i >= 0; i--)
 			{
 				var data = _spawnedEnemies[i];
@@ -232,11 +202,23 @@ namespace Game.Level.Runtime
 
 				var ctrl = data.Instance.GetComponent<EnemyController>();
 				var vehicleCtrl = data.Instance.GetComponent<EnemyVehicleController>();
+				// ONLY despawn static enemies here; vehicles handled by ResidentEnemies
 				if (ctrl != null) ctrl.Despawn();
-				else if (vehicleCtrl != null) vehicleCtrl.Despawn();
-				else data.Instance.SetActive(false);
+				else if (vehicleCtrl == null) data.Instance.SetActive(false); // fallback
 				
 				_spawnedEnemies.RemoveAt(i);
+			}
+
+			// 2. Despawn vehicles from ResidentEnemies (source of truth for vehicles)
+			if (_roadSegment != null)
+			{
+				var enemiesToDespawn = new List<EnemyVehicleController>(_roadSegment.ResidentEnemies);
+				foreach (var vehicle in enemiesToDespawn)
+				{
+					vehicle.OnSegmentChanged -= HandleEnemySegmentChanged;
+					vehicle.Despawn();
+				}
+				_roadSegment.ResidentEnemies.Clear();
 			}
 
 			foreach (var point in _spawnPoints)
@@ -245,29 +227,14 @@ namespace Game.Level.Runtime
 			_hasSpawned = false;
 		}
 
-		private void DespawnAllTracked()
-		{
-			for (int i = _spawnedEnemies.Count - 1; i >= 0; i--)
-			{
-				var data = _spawnedEnemies[i];
-				if (data.Instance != null)
-				{
-					var ctrl = data.Instance.GetComponent<EnemyController>();
-					var vehicleCtrl = data.Instance.GetComponent<EnemyVehicleController>();
-					if (ctrl != null) ctrl.Despawn();
-					else if (vehicleCtrl != null) vehicleCtrl.Despawn();
-					else data.Instance.SetActive(false);
-				}
-				_spawnedEnemies.RemoveAt(i);
-			}
-		}
-
+		/// <summary>Register a static/legacy enemy (EnemyController) for tracking.</summary>
 		public void RegisterEnemy(EnemyController enemy)
 		{
 			if (enemy == null) return;
 			_spawnedEnemies.Add(new SpawnedEnemyData { Instance = enemy.gameObject, Tag = GetTagForPrefab(enemy.gameObject) });
 		}
 
+		/// <summary>Unregister a static/legacy enemy (EnemyController) from tracking.</summary>
 		public void UnregisterEnemy(EnemyController enemy)
 		{
 			if (enemy == null) return;
@@ -279,36 +246,6 @@ namespace Game.Level.Runtime
 					break;
 				}
 			}
-		}
-
-		private void GetGridFrame(out Vector3 origin, out Vector3 fwd, out Vector3 right)
-		{
-			fwd = Flat(_roadSegment.entryPoint.transform.forward);
-			right = Vector3.Cross(Vector3.up, fwd);
-			origin = _roadSegment.entryPoint.transform.position + fwd * (_roadSegment.cellSize * 0.5f);
-		}
-
-		private Vector2Int WorldToGridCell(Vector3 worldPos, Vector3 origin, Vector3 fwd, Vector3 right)
-		{
-			Vector3 d = worldPos - origin;
-			return new Vector2Int(
-				Mathf.RoundToInt(Vector3.Dot(d, right) / _roadSegment.cellSize),
-				Mathf.RoundToInt(Vector3.Dot(d, fwd) / _roadSegment.cellSize));
-		}
-
-		private static Vector3 Flat(Vector3 v)
-		{
-			v.y = 0f;
-			return v.normalized;
-		}
-
-		private void DestroyEnemy(GameObject e)
-		{
-			var enemy = e.GetComponent<IEnemy>();
-			if (enemy != null)
-				enemy.ForceDestroy();
-			else
-				Destroy(e);
 		}
 
 		private EnemyTag GetTagForPrefab(GameObject prefab)

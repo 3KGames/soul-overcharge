@@ -1,6 +1,10 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Game.Level.Runtime.Config;
+using Game.Level.Runtime;
+using Game.Level.Runtime.Segments;
+using Game.Road.Runtime.Components;
 using UnityEngine;
 using UnityEngine.Rendering;
 using VContainer;
@@ -174,7 +178,7 @@ namespace Game.Level.Runtime.Terrain
 
 		struct PendingSegment
 		{
-			public RoadSegmentInfo info;
+			public MapRegionInfo info;
 			public int frame;
 		}
 
@@ -184,9 +188,9 @@ namespace Game.Level.Runtime.Terrain
 		readonly Stack<Chunk> _chunkPool = new Stack<Chunk>();
 		readonly List<Chunk> _work = new List<Chunk>();
 		readonly List<RoadShape> _shapes = new List<RoadShape>();
-		readonly Dictionary<RoadSegment, RoadShape> _shapeBySegment = new Dictionary<RoadSegment, RoadShape>();
+		readonly Dictionary<MapRegion, RoadShape> _shapeBySegment = new Dictionary<MapRegion, RoadShape>();
 		readonly List<PendingSegment> _pending = new List<PendingSegment>();
-		readonly List<RoadSegmentInfo> _existing = new List<RoadSegmentInfo>();
+		readonly List<MapRegionInfo> _existing = new List<MapRegionInfo>();
 		readonly List<RoadLine> _lineBuffer = new List<RoadLine>();
 		readonly TerrainCellMap _cellMap = new TerrainCellMap();
 		readonly Dictionary<GameObject, Stack<GameObject>> _propPool = new Dictionary<GameObject, Stack<GameObject>>();
@@ -532,13 +536,13 @@ namespace Game.Level.Runtime.Terrain
 
 		// ------------------------------------------------------------------------------- дорога
 
-		void OnSegmentPlaced(RoadSegmentInfo info)
+		void OnSegmentPlaced(MapRegionInfo info)
 		{
 			if (info.segment == null) return;
 			_pending.Add(new PendingSegment { info = info, frame = Time.frameCount });
 		}
 
-		void OnSegmentRemoved(RoadSegment segment)
+		void OnSegmentRemoved(MapRegion segment)
 		{
 			for (int i = _pending.Count - 1; i >= 0; i--)
 				if (_pending[i].info.segment == segment) _pending.RemoveAt(i);
@@ -564,7 +568,7 @@ namespace Game.Level.Runtime.Terrain
 			MarkAllDirty();
 		}
 
-		bool IsPending(RoadSegment seg)
+		bool IsPending(MapRegion seg)
 		{
 			foreach (var p in _pending)
 				if (p.info.segment == seg) return true;
@@ -586,7 +590,7 @@ namespace Game.Level.Runtime.Terrain
 			}
 		}
 
-		void AddShape(in RoadSegmentInfo info)
+		void AddShape(in MapRegionInfo info)
 		{
 			var shape = RoadShape.Build(info, roadGenerator, new RoadShape.BuildSettings
 			{
@@ -600,7 +604,7 @@ namespace Game.Level.Runtime.Terrain
 
 			_shapes.Add(shape);
 			_shapeBySegment[info.segment] = shape;
-			_lastBiome = info.biome;
+			_lastBiome = (BiomeTag)info.biome;
 
 			float avg = shape.AverageHeight();
 			if (shape.lines.Length > 0)
@@ -613,7 +617,7 @@ namespace Game.Level.Runtime.Terrain
 				foreach (var cell in info.cells)
 				{
 					float h = shape.TryGetHeightInCell(cell, _settings.cellSize, out float inCell) ? inCell : avg;
-					if (_cellMap.SetRoadCell(cell, info.biome, h))
+					if (_cellMap.SetRoadCell(cell, (BiomeTag)info.biome, h))
 						MarkAround(cell, 1);
 				}
 
@@ -897,7 +901,7 @@ namespace Game.Level.Runtime.Terrain
 			for (int dx = -1; dx <= 1; dx++)
 				job.detailed[(dx + 1) + (dz + 1) * 3] = _detailed.Contains(new Vector2Int(coord.x + dx, coord.y + dz));
 
-			BiomeTag fbTag = _lastBiome != BiomeTag.None ? _lastBiome : roadGenerator.CurrentBiomeTag;
+			BiomeTag fbTag = _lastBiome != BiomeTag.None ? _lastBiome : (BiomeTag)roadGenerator.CurrentRoadBiomeTag;
 			float fbHeight = _hasRoadHeight ? _lastRoadHeight : 0f;
 			for (int dz = -1; dz <= 1; dz++)
 			for (int dx = -1; dx <= 1; dx++)

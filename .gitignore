@@ -57,6 +57,9 @@ ExportedObj/
 .idea/
 .vscode/
 *.lscache
+/Packages/com.doneref.zed-ide/
+/Packages/com.doneref.zed-ide.meta
+/.zed/
 
 # Unity3D generated meta files
 *.pidb.meta

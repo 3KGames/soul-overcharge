@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Game.Level.Runtime.Config;
 using UnityEngine;
 
 namespace Game.Level.Runtime.Terrain
@@ -272,7 +273,7 @@ namespace Game.Level.Runtime.Terrain
 				float b = (-dx * st.sin + dz * st.cos) * st.invB;
 				float q = a * a + b * b;
 				if (q >= 1f) continue;
-				sum += st.amplitude * st.data.Evaluate((float)Math.Sqrt(q));
+				sum += st.amplitude * st.data.Evaluate((float)System.Math.Sqrt(q));
 			}
 			return sum;
 		}
@@ -375,7 +376,7 @@ namespace Game.Level.Runtime.Terrain
 				float outer = p.radius + p.flattenFalloff;
 				float d2 = dx * dx + dz * dz;
 				if (d2 >= outer * outer) continue;
-				m *= TerrainNoise.SmoothStep(p.radius, outer, (float)Math.Sqrt(d2));
+				m *= TerrainNoise.SmoothStep(p.radius, outer, (float)System.Math.Sqrt(d2));
 			}
 			return m;
 		}
@@ -406,7 +407,7 @@ namespace Game.Level.Runtime.Terrain
 				if (d2 < best) best = d2;
 			}
 			if (best == float.MaxValue) return 1f;
-			return TerrainNoise.SmoothStep(0f, w, (float)Math.Sqrt(best));
+			return TerrainNoise.SmoothStep(0f, w, (float)System.Math.Sqrt(best));
 		}
 
 		// ------------------------------------------------------------------ высоты и меш

@@ -1,8 +1,6 @@
 using Car.Controller;
 using Car.Controller.CarPhysics.States;
 using UnityEngine;
-
-using UnityEngine;
 using VContainer;
 
 public class ParticleEventScript : MonoBehaviour

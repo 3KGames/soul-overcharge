@@ -2,18 +2,32 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Game.Level.Runtime.Config;
+using Game.Level.Runtime.Math;
+using SegmentGridLayout = Game.Level.Runtime.Math.GridMath.SegmentGridLayout;
+using Game.Level.Runtime.Segments;
+using Game.Road.Runtime.Components;
 using UnityEngine;
 using VContainer;
 using VContainer.Unity;
-using static Game.Level.Runtime.RoadSegment;
 using URandom = UnityEngine.Random;
+using RoadBiomeTag = Game.Level.Runtime.Config.BiomeTag;
 
 namespace Game.Level.Runtime
 {
 	public class RoadGenerator : MonoBehaviour
 	{
+		private enum SegmentType
+		{
+			Straight,
+			TurnLeft,
+			TurnRight,
+			HillUp,
+			HillDown,
+			Fork,
+		}
+
 		[Header("Биомы")]
-		public List<RoadBiomeDefinition> biomes = new List<RoadBiomeDefinition>();
+		public List<BiomeDefinition> biomes = new List<BiomeDefinition>();
 
 		[Tooltip("Трансформ машины игрока")]
 		public Transform player;
@@ -51,7 +65,7 @@ namespace Game.Level.Runtime
 
 		private struct GenState
 		{
-			public RoadBiomeDefinition biome;
+			public BiomeDefinition biome;
 			public SegmentType lastType;
 			public int sameTurnCount;
 			public int hillCount;
@@ -60,18 +74,19 @@ namespace Game.Level.Runtime
 
 		private class RoadNode
 		{
-			public RoadSegment segment;
+			public MapRegion segment;
 			public RoadNode parent;
 			public RoadNode[] children;
 			public readonly List<Vector2Int> cells = new List<Vector2Int>();
 			public int depth;
-			public BiomeTag biome;
+			public RoadBiomeTag biome;
 			public object customData;
+			public bool ownsSegment = true; // False for fork exits sharing MapRegion with fork entry
 		}
 
 		private class ExitViewData
 		{
-			public RoadSegmentView view;
+			public RoadPathNode view;
 			public int exitIndex;
 		}
 
@@ -94,6 +109,7 @@ namespace Game.Level.Runtime
 		private readonly Dictionary<Vector2Int, RoadNode> _occupied = new Dictionary<Vector2Int, RoadNode>();
 		private readonly List<BranchCursor> _open = new List<BranchCursor>();
 		private readonly HashSet<GameObject> _warnedPrefabs = new HashSet<GameObject>();
+		private readonly Dictionary<MapRegion, SegmentGridLayout> _gridCache = new Dictionary<MapRegion, SegmentGridLayout>();
 
 		private RoadNode _root;
 		private RoadNode _playerNode;
@@ -107,10 +123,10 @@ namespace Game.Level.Runtime
 		private bool _gridReady;
 
 		/// <summary>Сегмент поставлен и выровнен. Клетки — в мировой сетке генератора.</summary>
-		public event System.Action<RoadSegmentInfo> SegmentPlaced;
+		public event System.Action<MapRegionInfo> SegmentPlaced;
 
 		/// <summary>Сегмент сейчас будет уничтожен (позади игрока или отрезанная ветка развилки).</summary>
-		public event System.Action<RoadSegment> SegmentRemoved;
+		public event System.Action<MapRegion> SegmentRemoved;
 
 		/// <summary>Вызван ResetGenerator: старая дорога удалена, сейчас начнётся новая.</summary>
 		public event System.Action GeneratorReset;
@@ -135,25 +151,25 @@ namespace Game.Level.Runtime
 		}
 
 		/// <summary>Все живые сегменты (для тех, кто подписался позже первой генерации).</summary>
-		public void GetPlacedSegments(List<RoadSegmentInfo> result)
+		public void GetPlacedSegments(List<MapRegionInfo> result)
 		{
 			result.Clear();
 			if (_root != null) CollectSegments(_root, result);
 		}
 
-		static void CollectSegments(RoadNode node, List<RoadSegmentInfo> result)
+		static void CollectSegments(RoadNode node, List<MapRegionInfo> result)
 		{
 			if (node.segment != null)
-				result.Add(new RoadSegmentInfo(node.segment, node.biome, node.cells.ToArray(), node.depth));
+				result.Add(new MapRegionInfo(node.segment, node.biome, node.cells.ToArray(), node.depth));
 			foreach (var ch in node.children)
 				if (ch != null && ch != node) CollectSegments(ch, result); // Skip self-reference (linear segments)
 		}
 
-		public BiomeTag CurrentBiomeTag =>
-			_playerNode != null ? _playerNode.biome : _root != null ? _root.biome : BiomeTag.None;
+		public RoadBiomeTag CurrentRoadBiomeTag =>
+			_playerNode != null ? _playerNode.biome : _root != null ? _root.biome : RoadBiomeTag.None;
 
-		public RoadSegmentView PlayerSegmentView =>
-			_playerNode != null && _playerNode.segment != null ? _playerNode.segment.roadView : null;
+		public RoadPathNode PlayerSegmentView =>
+			_playerNode != null && _playerNode.segment != null ? _playerNode.segment.GetEntryViews().FirstOrDefault() : null;
 
 		private IObjectResolver _resolver;
 
@@ -233,25 +249,22 @@ namespace Game.Level.Runtime
 			GameObject prefab = PickPrefab(c);
 			if (prefab == null)
 			{
-				Debug.LogError($"[RoadGenerator] Ветка остановлена: ни один префаб не помещается " +
-				               $"(полос на входе: {c.lanes}, клетка: {c.cell}, направление: {c.heading}). " +
-				               "Проверьте, что в биомах есть однаклеточная прямая с таким числом полос.", this);
 				c.stuck = true;
 				return;
+			}
+			
+			if (!prefab.TryGetComponent(out MapRegion prefabSeg) || !TryGetGridLayout(prefabSeg, out var layout))
+			{
+				c.stuck = true; return;
 			}
 
 			GameObject go = InstantiateSegment(prefab);
-			if (!go.TryGetComponent(out RoadSegment seg))
+			if (!go.TryGetComponent(out MapRegion seg))
 			{
-				Debug.LogError($"[RoadGenerator] Префаб {prefab.name} не имеет компонента RoadSegment!", this);
-				Destroy(go);
-				c.stuck = true;
-				return;
+				Destroy(go); c.stuck = true; return;
 			}
 
-			// Обновляем счётчик ДО копирования state в дочерние курсоры:
-			// иначе они навсегда получают sinceFork = 0 и вилки блокируются в CanPlace.
-			bool isFork = seg.exits != null && seg.exits.Length > 1;
+			bool isFork = layout.Exits.Length > 1;
 			c.state.sinceFork = isFork ? 0 : c.state.sinceFork + 1;
 
 			AlignSegment(seg, c.exitTransform);
@@ -261,95 +274,61 @@ namespace Game.Level.Runtime
 				segment = seg,
 				parent = c.owner,
 				depth = c.depth,
-				children = new RoadNode[seg.exits.Length],
-				biome = c.state.biome != null ? c.state.biome.biomeTag : BiomeTag.None,
+				children = new RoadNode[layout.Exits.Length],
+				biome = c.state.biome != null ? c.state.biome.biomeTag : RoadBiomeTag.None,
 			};
 
-			foreach (var local in seg.cells)
+			if (c.owner != null)
+				c.owner.children[c.exitIndex] = node;
+
+			foreach (var local in layout.Cells)
 			{
 				var cell = c.cell + Rot(local, c.heading);
 				node.cells.Add(cell);
 				_occupied[cell] = node;
 			}
 
-			// === VARIANT B: Handle Fork Prefabs ===
-			// roadView — сериализованная ссылка на входной view (у вилки это ForkEntry).
-			// Если она не проставлена, fallback по isForkEntry/spline, как в RoadSegment.SetLaneCountOnViews.
-			var allViews = go.GetComponentsInChildren<RoadSegmentView>();
+			var allViews = go.GetComponentsInChildren<RoadPathNode>();
 			var entryView = ResolveEntryView(seg, allViews);
-			var childViews = entryView != null && entryView.isForkEntry && entryView.childViews != null &&
-			                 entryView.childViews.Length > 0
-				? entryView.childViews
-				: allViews.Where(v => v != entryView).ToArray();
 
-			// Ensure laneCount is set on all views (critical for gizmos, spline follower, etc.)
-			int entryLanes = isFork ? seg.exits.Sum(e => e.point.NumLanes) : seg.exits[0].point.NumLanes;
-			if (entryView.laneCount == 0) entryView.laneCount = entryLanes;
-			foreach (var cv in childViews)
-				if (cv.laneCount == 0) cv.laneCount = cv.GetComponent<RoadSegmentView>().laneCount; // will be set per-exit below
+			// Values (laneCount, laneWidth, profiles) are already set on prefab by RoadGeneratorWindow.
+			// Do NOT call Initialize/Configure here - it would overwrite authored values.
+			// entryLanes calculation kept for reference if needed elsewhere:
+			int entryLanes = isFork ? layout.Exits.Sum(e => seg.exitPoints[e.exitIndex].NumLanes) : seg.exitPoints[layout.Exits[0].exitIndex].NumLanes;
 
-			// Sync laneWidth from RoadSegment to all views
-			float laneWidth = seg.laneWidth;
-			entryView.laneWidth = laneWidth;
-			foreach (var cv in childViews) cv.laneWidth = laneWidth;
-
-			if (isFork && childViews.Length == seg.exits.Length)
+			if (isFork && entryView is RoadForkEntryNode forkEntry)
 			{
-				// Setup Entry View with Exit Views mapping
-				int[] firstLanes = new int[seg.exits.Length];
-				int[] laneCounts = new int[seg.exits.Length];
-				for (int i = 0; i < seg.exits.Length; i++)
+				// ForkEntry and its Exits are already configured on prefab.
+				// Just ensure Exit references are set (they should be from prefab).
+				var exitViews = forkEntry.Exits;
+				// No Configure call - values are from prefab.
+
+				for (int i = 0; i < exitViews.Length; i++)
 				{
-					firstLanes[i] = seg.exits[i].point.FirstEntryLane;
-					laneCounts[i] = seg.exits[i].point.NumLanes;
-				}
-				entryView.SetupForkEntry(childViews, firstLanes, laneCounts);
+					var cv = exitViews[i];
+					if (cv == null) continue;
 
-				// Set laneCount on each child view
-				for (int i = 0; i < childViews.Length; i++)
-					childViews[i].laneCount = laneCounts[i];
-
-				// Generate constant edge profiles for fork views
-				GenerateConstantEdgeProfiles(entryView, entryLanes, laneWidth);
-				for (int i = 0; i < childViews.Length; i++)
-					GenerateConstantEdgeProfiles(childViews[i], laneCounts[i], laneWidth);
-
-				// Each Exit View gets its own node in the graph
-				for (int i = 0; i < childViews.Length; i++)
-				{
-					var cv = childViews[i];
-					// Link linear: entryView -> childView -> next segment
-					cv.SetupLinear(entryView, null, new[] { firstLanes[i] }, new[] { laneCounts[i] });
-
-					// Register childView as separate node for graph traversal
-					// Each fork exit leads to ONE next segment, so children array size = 1
 					var exitNode = new RoadNode
 					{
-						segment = seg, // Same RoadSegment data
+						segment = seg,
 						parent = node,
-						depth = c.depth + 1,
-						children = new RoadNode[1], // Single next segment after this fork exit
-						biome = c.state.biome?.biomeTag ?? BiomeTag.None,
-						// Custom: store which childView this node represents
+						depth = c.depth,
+						children = new RoadNode[1],
+						biome = node.biome,
+						ownsSegment = false,
 						customData = new ExitViewData { view = cv, exitIndex = i }
 					};
 
-					// Add to graph
 					node.children[i] = exitNode;
-					var forkBranchCell = c.cell + Rot(seg.exits[i].nextCell, c.heading);
-					var forkBranchHeading = (c.heading + seg.exits[i].turn) & 3;
-					Debug.Log($"[RoadGenerator] Fork branch {i}: parentCell={c.cell} parentHeading={c.heading} exitNextCell={seg.exits[i].nextCell} exitTurn={seg.exits[i].turn} => branchCell={forkBranchCell} branchHeading={forkBranchHeading} lanes={seg.exits[i].point.NumLanes}");
+					int exitLanes = seg.exitPoints[layout.Exits[i].exitIndex].NumLanes;
 					_open.Add(new BranchCursor
 					{
 						owner = exitNode,
-						exitIndex = 0, // Fork exit node has only 1 child slot (index 0)
-						// Дочерний spline view стоит в (0,0,0) с identity-поворотом —
-						// выравнивание по нему ставит следующий сегмент прямо в центр вилки.
-						// Используем ту же ConnectionPoint, от которой взяты cell и heading.
-						exitTransform = seg.exits[i].point.transform,
-						lanes = seg.exits[i].point.NumLanes,
-						cell = forkBranchCell,
-						heading = forkBranchHeading,
+						exitIndex = 0,
+						exitTransform = seg.exitPoints[layout.Exits[i].exitIndex].transform,
+						lanes = exitLanes,
+						cell = c.cell + Rot(layout.Exits[i].nextCell, c.heading),
+						heading = (c.heading + layout.Exits[i].turn) & 3,
 						depth = c.depth + 1,
 						state = c.state,
 					});
@@ -357,35 +336,20 @@ namespace Game.Level.Runtime
 			}
 			else
 			{
-				// Normal linear segment
-				if (entryView.laneCount == 0) entryView.laneCount = seg.exits[0].point.NumLanes;
-				entryView.laneWidth = laneWidth;
-				entryView.SetupLinear(
-					c.owner?.segment?.roadView, 
-					null, // nextRoad set later when next segment spawns
-					new[] { c.lanes == -1 ? 0 : c.lanes }, // Simplified
-					new[] { c.lanes == -1 ? entryView.laneCount : c.lanes }
-				);
-
-				// Generate constant edge profiles for linear view
-				GenerateConstantEdgeProfiles(entryView, entryView.laneCount, laneWidth);
-
-				// Single branch for normal segment
 				var cursor = new BranchCursor
 				{
 					owner = node,
 					exitIndex = 0,
-					exitTransform = seg.exits[0].point.transform,
-					lanes = seg.exits[0].point.NumLanes,
-					cell = c.cell + Rot(seg.exits[0].nextCell, c.heading),
-					heading = (c.heading + seg.exits[0].turn) & 3,
+					exitTransform = seg.exitPoints[layout.Exits[0].exitIndex].transform,
+					lanes = seg.exitPoints[layout.Exits[0].exitIndex].NumLanes,
+					cell = c.cell + Rot(layout.Exits[0].nextCell, c.heading),
+					heading = (c.heading + layout.Exits[0].turn) & 3,
 					corridorHeading = c.corridorHeading,
 					latMin = c.latMin,
 					latMax = c.latMax,
 					depth = c.depth + 1,
 					state = c.state,
 				};
-				node.children[0] = node; // Self-reference for linear segment
 				_open.Add(cursor);
 			}
 
@@ -411,7 +375,7 @@ namespace Game.Level.Runtime
 			if (SegmentPlaced == null) return;
 			try
 			{
-				SegmentPlaced(new RoadSegmentInfo(node.segment, node.biome, node.cells.ToArray(), node.depth));
+				SegmentPlaced(new MapRegionInfo(node.segment, node.biome, node.cells.ToArray(), node.depth));
 			}
 			catch (System.Exception e)
 			{
@@ -419,7 +383,7 @@ namespace Game.Level.Runtime
 			}
 		}
 
-		void NotifyRemoved(RoadSegment segment)
+		void NotifyRemoved(MapRegion segment)
 		{
 			if (SegmentRemoved == null || segment == null) return;
 			try
@@ -432,12 +396,13 @@ namespace Game.Level.Runtime
 			}
 		}
 
-		static RoadSegmentView ResolveEntryView(RoadSegment seg, RoadSegmentView[] allViews)
+		static RoadPathNode ResolveEntryView(MapRegion seg, RoadPathNode[] allViews)
 		{
-			if (seg.roadView != null && allViews.Contains(seg.roadView)) return seg.roadView;
-			var forkEntry = allViews.FirstOrDefault(v => v.isForkEntry);
+			var entryViews = seg.GetEntryViews();
+			if (entryViews.Length > 0) return entryViews[0];
+			var forkEntry = allViews.FirstOrDefault(v => v is RoadForkEntryNode);
 			if (forkEntry != null) return forkEntry;
-			return allViews.FirstOrDefault(v => v.spline != null) ?? allViews.FirstOrDefault();
+			return allViews.FirstOrDefault(v => v.Spline != null) ?? allViews.FirstOrDefault();
 		}
 
 		GameObject InstantiateSegment(GameObject prefab)
@@ -454,45 +419,34 @@ namespace Game.Level.Runtime
 			return Instantiate(prefab);
 		}
 
-		void LinkViews(BranchCursor c, RoadNode node, RoadSegment seg)
+		void LinkViews(BranchCursor c, RoadNode node, MapRegion seg)
 		{
-			var view = seg.roadView; // ForkEntry or Normal View
-			if (view == null) return;
-			
-			// Set exit lane mapping for ForkEntry
-			if (seg.exits.Length > 1)
+			var view = seg.GetEntryViews().FirstOrDefault(); // ForkEntry or Normal View
+			if (view == null)
 			{
-				var first = new int[seg.exits.Length];
-				var count = new int[seg.exits.Length];
-				for (int i = 0; i < seg.exits.Length; i++)
-				{
-					first[i] = seg.exits[i].point.FirstEntryLane;
-					count[i] = seg.exits[i].point.NumLanes;
-				}
-				view.SetExitLanes(first, count);
+				Debug.LogWarning($"[LinkViews] {seg.name}: No entry view found!");
+				return;
 			}
 
-			// Link to previous segment's exit view (or entry view of previous fork)
+			// Link to previous segment's exit view (fork exit or linear node)
 			if (c.owner != null)
 			{
-				// Find the correct previous view for this branch
-				RoadSegmentView prevView = null;
+				RoadPathNode prevView = null;
 				if (c.owner.customData is ExitViewData evd)
 				{
 					prevView = evd.view; // We came from an exit view of a fork
 				}
 				else if (c.owner.segment != null)
 				{
-					prevView = c.owner.segment.roadView; // Normal segment
+					prevView = c.owner.segment.GetExitViews().FirstOrDefault();
 				}
-				
-				if (prevView != null && view != null)
+
+				if (prevView != null)
 				{
-					// Connect previous view's nextRoad to this view
 					prevView.nextRoad = view;
 					view.previousRoad = prevView;
 				}
-				
+
 				c.owner.children[c.exitIndex] = node;
 			}
 		}
@@ -516,62 +470,41 @@ namespace Game.Level.Runtime
 			return cell.x * right.x + cell.y * right.y;
 		}
 
-		bool CanPlace(RoadSegment seg, BranchCursor c)
+		bool CanPlace(MapRegion seg, BranchCursor c)
 		{
-			if (!IsBaked(seg)) return false;
+			if (!TryGetGridLayout(seg, out var layout)) return false;
 
-			if (seg.exits.Length > 1 && (_pendingFork != null || c.state.sinceFork < minSegmentsBetweenForks))
+			if (layout.Exits.Length > 1 && (_pendingFork != null || c.state.sinceFork < minSegmentsBetweenForks))
 				return false;
 
-			foreach (var local in seg.cells)
+			foreach (var local in layout.Cells)
 			{
 				var cell = c.cell + Rot(local, c.heading);
 				if (!InCorridor(cell, c))
-				{
-					Debug.Log($"[RoadGenerator] CanPlace FAIL InCorridor: seg={seg.name} c.cell={c.cell} c.heading={c.heading} local={local} => cell={cell} corridorHeading={c.corridorHeading} latMin={c.latMin} latMax={c.latMax}");
-					return false;
-				}
+				return false;
 				if (IsBlocked(cell, c))
-				{
-					Debug.Log($"[RoadGenerator] CanPlace FAIL IsBlocked: cell={cell}");
 					return false;
-				}
 			}
 
-			foreach (var exit in seg.exits)
+			foreach (var exit in layout.Exits)
 			{
 				int h = (c.heading + exit.turn) & 3;
 				if (h == DirBack && !allowBackward)
-				{
-					Debug.Log($"[RoadGenerator] CanPlace FAIL DirBack: h={h} allowBackward={allowBackward}");
 					return false;
-				}
 
 				if (c.corridorHeading >= 0)
 				{
 					if (h == ((c.corridorHeading + 1) & 3) && c.latMax != int.MaxValue)
-					{
-						Debug.Log($"[RoadGenerator] CanPlace FAIL CorridorRight: h={h} corridorHeading={c.corridorHeading} latMax={c.latMax}");
 						return false;
-					}
 					if (h == ((c.corridorHeading + 3) & 3) && c.latMin != int.MinValue)
-					{
-						Debug.Log($"[RoadGenerator] CanPlace FAIL CorridorLeft: h={h} corridorHeading={c.corridorHeading} latMin={c.latMin}");
 						return false;
-					}
 				}
 
 				var next = c.cell + Rot(exit.nextCell, c.heading);
 				if (!InCorridor(next, c))
-				{
-					Debug.Log($"[RoadGenerator] CanPlace FAIL Exit InCorridor: next={next}");
 					return false;
-				}
 				if (IsBlocked(next, c))
-				{
-					Debug.Log($"[RoadGenerator] CanPlace FAIL Exit IsBlocked: next={next}");
 					return false;
-				}
 			}
 
 			return true;
@@ -592,22 +525,39 @@ namespace Game.Level.Runtime
 			return false;
 		}
 
-		bool IsBaked(RoadSegment seg)
+		/// <summary>
+		/// Возвращает (и кеширует по префабу) запечённую сетку сегмента.
+		/// Кеш ключуется по компоненту MapRegion префаба, поэтому не растёт при спавне инстансов.
+		/// </summary>
+		bool TryGetGridLayout(MapRegion prefabRegion, out SegmentGridLayout layout)
 		{
+			if (prefabRegion == null)
+			{
+				layout = default;
+				return false;
+			}
+
+			if (_gridCache.TryGetValue(prefabRegion, out layout))
+				return layout.Cells != null && layout.Cells.Length > 0 && layout.Exits != null && layout.Exits.Length > 0;
+
+			float cellSize = gridSettings != null ? gridSettings.cellSize : 40f;
+			layout = GridMath.Compute(prefabRegion.entryPoint, prefabRegion.exitPoints, cellSize, out var errors);
+
 			string problem = null;
-			if (seg.cells == null || seg.cells.Length == 0 || seg.exits == null || seg.exits.Length == 0)
-				problem = "не запечён (Bake grid)";
-			else if (!Mathf.Approximately(seg.cellSize, gridSettings.cellSize))
-				problem = $"cellSize {seg.cellSize} не совпадает с генератором ({gridSettings.cellSize})";
-			else if (seg.entryPoint == null)
+			if (errors != null && errors.Count > 0)
+				problem = string.Join("; ", errors);
+			else if (layout.Cells == null || layout.Cells.Length == 0 || layout.Exits == null || layout.Exits.Length == 0)
+				problem = "не запечён (нет клеток или выходов)";
+			else if (prefabRegion.entryPoint == null)
 				problem = "не назначен entryPoint";
-			else
-				foreach (var e in seg.exits)
-					if (e.point == null) { problem = "у выхода не назначен ConnectionPoint"; break; }
+			else if (Array.IndexOf(layout.Cells, Vector2Int.zero) < 0)
+				problem = "в cells нет клетки входа (0,0)";
+
+			_gridCache[prefabRegion] = layout;
 
 			if (problem == null) return true;
-			if (_warnedPrefabs.Add(seg.gameObject))
-				Debug.LogWarning($"[RoadGenerator] Префаб {seg.name} пропущен: {problem}", seg);
+			if (_warnedPrefabs.Add(prefabRegion.gameObject))
+				Debug.LogWarning($"[RoadGenerator] Префаб {prefabRegion.name} пропущен: {problem}", prefabRegion);
 			return false;
 		}
 
@@ -670,18 +620,34 @@ namespace Game.Level.Runtime
 				var child = fork.children[i];
 				if (child == null || child == _chosenBranch) continue;
 				
-				DestroySubtree(child);
+				// Destroy only GENERATED children (segments after this fork exit)
+				// Do NOT destroy 'child' itself - it shares the fork MapRegion with the chosen branch
+				foreach (var grandChild in child.children)
+					if (grandChild != null) DestroySubtree(grandChild);
+				
+				// Clear the generated children
+				for (int j = 0; j < child.children.Length; j++)
+					child.children[j] = null;
+				
 				fork.children[i] = null;
 				
 				// Clear graph connections on ForkEntry
-				if (fork.segment?.roadView != null)
+				if (fork.segment != null)
 				{
-					var fv = fork.segment.roadView;
-					if (fv.childViews != null && i < fv.childViews.Length && fv.childViews[i] != null)
+					var fv = fork.segment.GetEntryViews().FirstOrDefault() as RoadForkEntryNode;
+					if (fv != null && fv.Exits != null && i < fv.Exits.Length && fv.Exits[i] != null)
 					{
-						fv.childViews[i].previousRoad = null;
+						fv.Exits[i].previousRoad = null;
 					}
 				}
+			}
+			
+			// Transfer MapRegion ownership from fork entry to chosen fork exit
+			// Fork entry is destroyed first by RemoveNodesBehind, so chosen branch must own the MapRegion
+			if (fork != null && _chosenBranch != null)
+			{
+				fork.ownsSegment = false;
+				_chosenBranch.ownsSegment = true;
 			}
 				
 			// Reset corridor constraints on ALL open cursors
@@ -698,14 +664,25 @@ namespace Game.Level.Runtime
 
 		void RemoveNodesBehind()
 		{
+#if ROAD_GENERATOR_DEBUG
+			Debug.Log($"[RemoveNodesBehind] Check: rootDepth={_root?.depth ?? -1}, playerDepth={_playerNode?.depth ?? -1}, diff={(_playerNode?.depth ?? 0) - (_root?.depth ?? 0)}, keepBehind={keepSegmentsBehind}, rootIsFork={_root == _pendingFork}");
+#endif
+
 			while (_root != null && _playerNode != null && _root != _pendingFork
 			       && _playerNode.depth - _root.depth > keepSegmentsBehind)
 			{
 				RoadNode next = null;
 				foreach (var ch in _root.children)
-					if (ch != null) { next = ch; break; }
-				if (next == null) break;
+					if (ch != null && ch != _root) { next = ch; break; } // Skip self-reference (linear segments)
+				if (next == null)
+				{
+					Debug.LogWarning($"[RemoveNodesBehind] No next node for root {_root.depth}, breaking");
+					break;
+				}
 
+#if ROAD_GENERATOR_DEBUG
+				Debug.Log($"[RemoveNodesBehind] Destroying root depth={_root.depth}, moving to depth={next.depth}");
+#endif
 				DestroyNode(_root);
 				next.parent = null;
 				_root = next;
@@ -728,6 +705,9 @@ namespace Game.Level.Runtime
 
 		void DestroyNode(RoadNode node)
 		{
+			// Safe segment name access for Unity destroyed objects (use '?' operator which uses Unity's ==)
+			string segName = node.segment ? node.segment.name : "null";
+
 			foreach (var cell in node.cells)
 				if (_occupied.TryGetValue(cell, out var n) && n == node)
 					_occupied.Remove(cell);
@@ -735,7 +715,9 @@ namespace Game.Level.Runtime
 			_open.RemoveAll(c => c.owner == node);
 			if (_playerNode == node) _playerNode = null;
 
-			if (node.segment != null)
+			// Check if segment is valid (not destroyed) using Unity's == operator
+			bool segmentValid = node.segment != null && node.segment.gameObject != null;
+			if (segmentValid && node.ownsSegment)
 			{
 				// 1. Notify subscribers BEFORE deactivating segment (allows immediate despawn)
 				NotifyRemoved(node.segment);
@@ -744,11 +726,19 @@ namespace Game.Level.Runtime
 				if (node.segment.TryGetComponent(out TrackEnemySpawner spawner))
 					spawner.DespawnEnemies();
 
-				// 3. Deactivate segment immediately (stops FixedUpdate on RoadSegmentView, removes from physics)
+				// 3. Deactivate segment immediately (stops FixedUpdate on RoadPathNode, removes from physics)
 				node.segment.gameObject.SetActive(false);
 
 				// 4. Destroy at end of frame for GC cleanup
 				Destroy(node.segment.gameObject);
+			}
+			else if (segmentValid && !node.ownsSegment)
+			{
+				// Skipping segment destruction for non-owning node (shared fork segment)
+			}
+			else
+			{
+				Debug.LogWarning($"[DestroyNode] Segment is null or already destroyed for node depth={node.depth}");
 			}
 
 			_nodeCount--;
@@ -772,7 +762,7 @@ namespace Game.Level.Runtime
 			if (URandom.value < s.biome.exitChance)
 			{
 				var previous = s.biome;
-				var next = PickNextBiome(new HashSet<RoadBiomeDefinition> { previous });
+				var next = PickNextBiome(new HashSet<BiomeDefinition> { previous });
 				if (next != null)
 				{
 					s.biome = next;
@@ -781,9 +771,9 @@ namespace Game.Level.Runtime
 			}
 		}
 
-		RoadBiomeDefinition PickNextBiome(ICollection<RoadBiomeDefinition> exclude)
+		BiomeDefinition PickNextBiome(ICollection<BiomeDefinition> exclude)
 		{
-			var candidates = new List<RoadBiomeDefinition>(biomes.Count);
+			var candidates = new List<BiomeDefinition>(biomes.Count);
 			foreach (var b in biomes)
 				if (!exclude.Contains(b)) candidates.Add(b);
 
@@ -791,7 +781,7 @@ namespace Game.Level.Runtime
 			return WeightedRandomBiome(candidates);
 		}
 
-		RoadBiomeDefinition WeightedRandomBiome(List<RoadBiomeDefinition> pool)
+		BiomeDefinition WeightedRandomBiome(List<BiomeDefinition> pool)
 		{
 			if (pool == null || pool.Count == 0) return null;
 
@@ -827,7 +817,7 @@ namespace Game.Level.Runtime
 		List<(SegmentType type, int weight, List<GameObject> prefabs)> ForceBiomeSwitchAndRetry(BranchCursor c)
 		{
 			var original = c.state.biome;
-			var tried = new HashSet<RoadBiomeDefinition> { original };
+			var tried = new HashSet<BiomeDefinition> { original };
 
 			for (int i = 0; i < biomes.Count; i++)
 			{
@@ -883,7 +873,7 @@ namespace Game.Level.Runtime
 			var valid = new List<GameObject>();
 			foreach (var p in prefabs)
 			{
-				if (p == null || !p.TryGetComponent(out RoadSegment seg)) continue;
+				if (p == null || !p.TryGetComponent(out MapRegion seg)) continue;
 				if (c.lanes != -1 && (seg.entryPoint == null || seg.entryPoint.NumLanes != c.lanes)) continue;
 				if (!CanPlace(seg, c)) continue;
 				valid.Add(p);
@@ -929,7 +919,7 @@ namespace Game.Level.Runtime
 			s.lastType = chosen;
 		}
 
-		void AlignSegment(RoadSegment seg, Transform targetExit)
+		void AlignSegment(MapRegion seg, Transform targetExit)
 		{
 			Quaternion rotationDiff = targetExit.rotation * Quaternion.Inverse(seg.entryPoint.transform.rotation);
 			seg.transform.rotation = rotationDiff * seg.transform.rotation;
@@ -960,13 +950,14 @@ namespace Game.Level.Runtime
 			var laneCounts = new HashSet<int>();
 			foreach (var b in biomes)
 				foreach (var p in AllPrefabs(b))
-					if (p != null && p.TryGetComponent(out RoadSegment s) && s.exits != null)
-						foreach (var e in s.exits)
-							if (e.point != null) laneCounts.Add(e.point.NumLanes);
+					if (p != null && p.TryGetComponent(out MapRegion s) && TryGetGridLayout(s, out var layout))
+						foreach (var e in layout.Exits)
+							if (e.exitIndex >= 0 && e.exitIndex < s.exitPoints.Length)
+								laneCounts.Add(s.exitPoints[e.exitIndex].NumLanes);
 
 			foreach (int lanes in laneCounts)
 			{
-				var missing = new List<BiomeTag>();
+				var missing = new List<RoadBiomeTag>();
 				foreach (var b in biomes)
 					if (!HasOneCellStraight(b, lanes)) missing.Add(b.biomeTag);
 
@@ -979,21 +970,21 @@ namespace Game.Level.Runtime
 			}
 		}
 
-		static bool HasOneCellStraight(RoadBiomeDefinition b, int lanes)
+		bool HasOneCellStraight(BiomeDefinition b, int lanes)
 		{
 			if (b.straightPrefabs == null || b.weightStraight <= 0) return false;
 			foreach (var p in b.straightPrefabs)
 			{
-				if (p == null || !p.TryGetComponent(out RoadSegment s)) continue;
-				if (s.entryPoint != null && s.entryPoint.NumLanes == lanes
-				    && s.cells != null && s.cells.Length == 1
-				    && s.exits != null && s.exits.Length == 1 && s.exits[0].turn == 0)
+				if (p == null || !p.TryGetComponent(out MapRegion s)) continue;
+				if (s.entryPoint == null || s.entryPoint.NumLanes != lanes) continue;
+				if (!TryGetGridLayout(s, out var layout)) continue;
+				if (layout.Cells.Length == 1 && layout.Exits.Length == 1 && layout.Exits[0].turn == 0)
 					return true;
 			}
 			return false;
 		}
 
-		static IEnumerable<GameObject> AllPrefabs(RoadBiomeDefinition b)
+		static IEnumerable<GameObject> AllPrefabs(BiomeDefinition b)
 		{
 			var arrays = new[] { b.straightPrefabs, b.turnLeftPrefabs, b.turnRightPrefabs, b.hillUpPrefabs, b.hillDownPrefabs, b.forkPrefabs };
 			foreach (var arr in arrays)
@@ -1018,12 +1009,12 @@ namespace Game.Level.Runtime
 			StartGeneration();
 		}
 
-		public RoadSegmentView GetFirstSegmentView()
+		public RoadPathNode GetFirstSegmentView()
 		{
-			return _root != null && _root.segment != null ? _root.segment.roadView : null;
+			return _root != null && _root.segment != null ? _root.segment.GetEntryViews().FirstOrDefault() : null;
 		}
 
-		public RoadSegmentView GetSegmentBehindPlayer(int segmentsBehind)
+		public RoadPathNode GetSegmentBehindPlayer(int segmentsBehind)
 		{
 			if (_nodeCount < 2) return null;
 			return GetFirstSegmentView();
@@ -1051,34 +1042,21 @@ namespace Game.Level.Runtime
 
 		Vector3 CellCenterLocal(Vector2Int c) => new Vector3(c.x * gridSettings.cellSize, 0f, (c.y + 0.5f) * gridSettings.cellSize);
 
-		private static void GenerateConstantEdgeProfiles(RoadSegmentView view, int laneCount, float laneWidth)
-		{
-			if (view == null || view.spline == null || laneCount <= 0) return;
-			
-			float length = view.spline.CalculateLength();
-			int tiles = Mathf.Max(1, Mathf.FloorToInt(length / (laneWidth * 2f)));
-			
-			view.leftEdgeProfile = new int[tiles];
-			view.rightEdgeProfile = new int[tiles];
-			for (int i = 0; i < tiles; i++)
-			{
-				view.leftEdgeProfile[i] = 0;
-				view.rightEdgeProfile[i] = laneCount - 1;
-			}
-		}
+// DELETED: private static void GenerateConstantEdgeProfiles(RoadPathNode view, int laneCount, float laneWidth)
+
 #endif
 	}
 
 	/// <summary>Что сообщает генератор о поставленном сегменте.</summary>
-	public readonly struct RoadSegmentInfo
+	public readonly struct MapRegionInfo
 	{
-		public readonly RoadSegment segment;
-		public readonly BiomeTag biome;
+		public readonly MapRegion segment;
+		public readonly RoadBiomeTag biome;
 		/// <summary>Клетки сегмента в мировой сетке генератора.</summary>
 		public readonly Vector2Int[] cells;
 		public readonly int depth;
 
-		public RoadSegmentInfo(RoadSegment segment, BiomeTag biome, Vector2Int[] cells, int depth)
+		public MapRegionInfo(MapRegion segment, RoadBiomeTag biome, Vector2Int[] cells, int depth)
 		{
 			this.segment = segment;
 			this.biome = biome;

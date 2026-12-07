@@ -3,6 +3,8 @@ using Game.Common.Runtime.Movement;
 using Game.Enemies.Flocking;
 using Game.Level.Runtime;
 using Game.Level.Runtime.Config;
+using Game.Level.Runtime.Segments;
+using Game.Road.Runtime.Components;
 using Common.Runtime;
 using System.Collections.Generic;
 using UnityEngine;
@@ -97,8 +99,8 @@ namespace Game.Enemies
                 
                 if (oldPathComp != null && newPathComp != null)
                 {
-                    var oldSegment = oldPathComp.GetComponentInParent<RoadSegment>();
-                    var newSegment = newPathComp.GetComponentInParent<RoadSegment>();
+                    var oldSegment = oldPathComp.GetComponentInParent<MapRegion>();
+                    var newSegment = newPathComp.GetComponentInParent<MapRegion>();
 
                     oldSegment?.Spawner?.UnregisterEnemy(this);
                     newSegment?.Spawner?.RegisterEnemy(this);

@@ -1,5 +1,9 @@
 using System.Collections.Generic;
 using Dreamteck.Splines;
+using Game.Level.Runtime.Config;
+using Game.Level.Runtime;
+using Game.Level.Runtime.Segments;
+using Game.Road.Runtime.Components;
 using UnityEngine;
 
 namespace Game.Level.Runtime.Terrain
@@ -20,7 +24,7 @@ namespace Game.Level.Runtime.Terrain
 	/// </summary>
 	public sealed class RoadShape
 	{
-		public RoadSegment segment; // null, когда сегмент уже удалён (остался «след»)
+		public MapRegion segment; // null, когда сегмент уже удалён (остался «след»)
 		public readonly BiomeTag biome;
 		public readonly Vector2Int[] cells;
 		public readonly RoadLine[] lines;
@@ -30,7 +34,7 @@ namespace Game.Level.Runtime.Terrain
 
 		public bool IsGhost => segment == null;
 
-		RoadShape(RoadSegment segment, BiomeTag biome, Vector2Int[] cells, RoadLine[] lines, bool usedFallback)
+		RoadShape(MapRegion segment, BiomeTag biome, Vector2Int[] cells, RoadLine[] lines, bool usedFallback)
 		{
 			this.segment = segment;
 			this.biome = biome;
@@ -104,7 +108,7 @@ namespace Game.Level.Runtime.Terrain
 		static readonly HashSet<string> WarnedPrefabs = new HashSet<string>();
 		static readonly List<Vector3> Points = new List<Vector3>();
 
-		public static RoadShape Build(in RoadSegmentInfo info, RoadGenerator grid, in BuildSettings s)
+		public static RoadShape Build(in MapRegionInfo info, RoadGenerator grid, in BuildSettings s)
 		{
 			var seg = info.segment;
 			var lines = new List<RoadLine>();
@@ -155,17 +159,17 @@ namespace Game.Level.Runtime.Terrain
 			if (lines.Count == 0)
 				WarnOnce(seg, "не удалось получить форму дороги — рельеф не будет под неё подстраиваться. Проверьте entryPoint/exitPoints и сплайны");
 
-			return new RoadShape(seg, info.biome, info.cells, lines.ToArray(), fallback);
+			return new RoadShape(seg, (BiomeTag)info.biome, info.cells, lines.ToArray(), fallback);
 		}
 
-		static List<ConnectionPoint> CollectExitPoints(RoadSegment seg)
+		static List<ConnectionPoint> CollectExitPoints(MapRegion seg)
 		{
 			var list = new List<ConnectionPoint>();
 			if (seg.exitPoints != null)
 				foreach (var p in seg.exitPoints)
 					if (p != null) list.Add(p);
-			if (list.Count == 0 && seg.exitPoint != null)
-				list.Add(seg.exitPoint);
+			if (list.Count == 0 && seg.exitPoints != null && seg.exitPoints.Length > 0 && seg.exitPoints[0] != null)
+				list.Add(seg.exitPoints[0]);
 			return list;
 		}
 
@@ -243,7 +247,7 @@ namespace Game.Level.Runtime.Terrain
 			}
 		}
 
-		static bool LooksAttached(List<Vector3> pts, RoadSegment seg, List<ConnectionPoint> exits, RoadGenerator grid, float tolerance)
+		static bool LooksAttached(List<Vector3> pts, MapRegion seg, List<ConnectionPoint> exits, RoadGenerator grid, float tolerance)
 		{
 			if (seg.entryPoint != null && MinDistance(pts, grid.WorldToGrid(seg.entryPoint.transform.position)) <= tolerance)
 				return true;
@@ -270,7 +274,7 @@ namespace Game.Level.Runtime.Terrain
 				lines.Add(new RoadLine { a = pts[i], b = pts[i + 1], halfWidth = halfWidth });
 		}
 
-		static void WarnOnce(RoadSegment seg, string message)
+		static void WarnOnce(MapRegion seg, string message)
 		{
 			string key = seg.name.Replace("(Clone)", "").Trim() + "|" + message;
 			if (WarnedPrefabs.Add(key))

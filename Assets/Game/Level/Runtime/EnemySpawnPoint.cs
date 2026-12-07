@@ -16,7 +16,7 @@ namespace Game.Level.Runtime
 		private void Reset()
 		{
 			var col = GetComponent<BoxCollider>();
-			col.isTrigger = true;
+			if (col != null) col.isTrigger = true;
 		}
 
 		public bool AllowsEnemy(EnemyTag enemyTag)
@@ -39,10 +39,9 @@ namespace Game.Level.Runtime
 		}
 
 		private void OnTriggerEnter(Collider other)
-		{Debug.LogWarning("WTF1: " + other.gameObject.name);
+		{
 			if (!_isArmed || !other.CompareTag("Player")) return;
 
-			Debug.LogWarning("WTF2: " + other.gameObject.name);
 			_isArmed = false;
 
 			_parentSpawner.SpawnFromTrigger(this, _armedPrefab);

@@ -51,10 +51,19 @@ namespace Game.Enemies.Vehicle
                 bool passedEnd = curS >= len - 0.05f && nextS > 0.05f;
                 if (closerToNext || passedEnd)
                 {
+#if UNITY_EDITOR && ROAD_TRACKING_DEBUG
+                    Debug.Log($"[RoadTrackingService] Transition: {path.GetType().Name} (lane={model.CurrentLane}, s={curS:F1}/{len:F1}) -> {nextPath.GetType().Name} (s={nextS:F1}/{nextLen:F1}), closer={closerToNext}, passedEnd={passedEnd}");
+#endif
                     path = nextPath;
                     sample = nextSample;
                     curS = nextS;
                 }
+            }
+            else if (curS >= len - TransitionZoneMeters)
+            {
+#if UNITY_EDITOR && ROAD_TRACKING_DEBUG
+                Debug.LogWarning($"[RoadTrackingService] At end of {path.GetType().Name} (lane={model.CurrentLane}, s={curS:F1}/{len:F1}) but TryGetNextPath returned false!");
+#endif
             }
             // Переход назад при ударе/отбрасывании (на конец предыдущего сегмента, не в 0!)
             else if (curS <= TransitionZoneMeters && path.PreviousPath != null)

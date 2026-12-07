@@ -13,4 +13,3 @@ MonoBehaviour:
   m_Name: RoadGridSettings
   m_EditorClassIdentifier: 
   cellSize: 40
-  maxLanes: 11
