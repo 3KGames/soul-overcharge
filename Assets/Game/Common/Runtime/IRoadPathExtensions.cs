@@ -80,7 +80,22 @@ namespace Game.Common.Runtime
 
 				remainingS -= len;
 				cursor = next;
-				lane = cursor.LaneCount > 0 ? Mathf.Clamp(lane, 0, cursor.LaneCount - 1) : 0;
+				lane = Mathf.Max(0, lane);
+				if (cursor != null && !cursor.IsLaneActiveAt(lane, remainingS))
+				{
+					// Find nearest active lane on the new segment (no LaneCount equivalent exists).
+					if (!cursor.IsLaneActiveAt(0, remainingS))
+					{
+						for (int i = 1; i <= 16; i++)
+						{
+							if (cursor.IsLaneActiveAt(i, remainingS)) { lane = i; break; }
+						}
+					}
+					else
+					{
+						lane = 0;
+					}
+				}
 				crossedSegment = true;
 			}
 
@@ -111,12 +126,12 @@ namespace Game.Common.Runtime
 			return Vector3.Dot(dT, right) / step;
 		}
 
-		public static float GetLaneOffsetSafe(this IRoadPath path, int laneIndex)
+		public static float GetLaneOffsetSafe(this IRoadPath path, int laneIndex, float distance)
 		{
-			if (path == null || path.LaneCount <= 0)
+			if (path == null)
 				return 0f;
 
-			return path.GetLaneOffset(Mathf.Clamp(laneIndex, 0, path.LaneCount - 1));
+			return path.GetLaneOffset(Mathf.Max(0, laneIndex), distance);
 		}
 
 		public static float ClampLateralOffset(this IRoadPath path, float s, float lateralOffsetMeters, float edgeMargin = 0.6f)

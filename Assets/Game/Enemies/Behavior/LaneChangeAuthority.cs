@@ -44,7 +44,7 @@ namespace Game.Enemies.Behavior
         public bool TryRequestRandomChange(IRoadPath path, float s, int currentLane, out int newLane)
         {
             newLane = currentLane;
-            if (_lambda <= 1e-4f || _cooldownTimer > 0f || _poissonTimer > 0f || path == null || path.LaneCount < 2)
+            if (_lambda <= 1e-4f || _cooldownTimer > 0f || _poissonTimer > 0f || path == null)
                 return false;
 
             int dir = Random.value >= 0.5f ? 1 : -1;
@@ -68,7 +68,7 @@ namespace Game.Enemies.Behavior
 
         private static bool IsValidActiveLane(IRoadPath path, float s, int lane)
         {
-            return lane >= 0 && lane < path.LaneCount && path.IsLaneActiveAt(lane, s);
+            return lane >= 0 && path.IsLaneActiveAt(lane, s);
         }
 
         private float SampleNextPoissonWait()

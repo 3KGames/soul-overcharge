@@ -15,9 +15,24 @@ namespace Game.Enemies.Vehicle
 			model.CurrentPath = startPath;
 			if (startPath == null) return;
 
-			model.CurrentLane = startPath.LaneCount > 0 ? Mathf.Clamp(startLane, 0, startPath.LaneCount - 1) : 0;
+			model.CurrentLane = Mathf.Max(0, startLane);
+			if (startPath != null && !startPath.IsLaneActiveAt(model.CurrentLane, model.DistanceAlongPath))
+			{
+				// No LaneCount equivalent: find nearest active lane at start distance.
+				if (!startPath.IsLaneActiveAt(0, model.DistanceAlongPath))
+				{
+					for (int i = 1; i <= 16; i++)
+					{
+						if (startPath.IsLaneActiveAt(i, model.DistanceAlongPath)) { model.CurrentLane = i; break; }
+					}
+				}
+				else
+				{
+					model.CurrentLane = 0;
+				}
+			}
 			model.DistanceAlongPath = Mathf.Clamp(startDistance, 0f, startPath.Length);
-			model.LateralOffset = startPath.GetLaneOffsetSafe(model.CurrentLane);
+			model.LateralOffset = startPath.GetLaneOffsetSafe(model.CurrentLane, model.DistanceAlongPath);
 			model.TargetLateralOffset = model.LateralOffset;
 
 			var ss = startPath.SampleAtDistance(model.DistanceAlongPath, Spline.Direction.Forward);
@@ -66,9 +81,9 @@ namespace Game.Enemies.Vehicle
 #endif
             }
             // Переход назад при ударе/отбрасывании (на конец предыдущего сегмента, не в 0!)
-            else if (curS <= TransitionZoneMeters && path.PreviousPath != null)
+            else if (curS <= TransitionZoneMeters && path.PreviousPaths.Count > 0 && path.PreviousPaths[0] != null)
             {
-                IRoadPath prevPath = path.PreviousPath;
+                IRoadPath prevPath = path.PreviousPaths[0];
                 SplineSample prevSample = prevPath.GetClosestSample(worldPos);
                 float prevLen = prevPath.Length;
                 float prevS = Mathf.Clamp((float)(prevSample.percent * prevLen), 0f, prevLen);

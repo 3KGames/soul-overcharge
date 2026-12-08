@@ -47,8 +47,7 @@ namespace Game.Road.Editor.Validation
                 var warnings = new List<string>();
 
                 ValidateNodes(nodes, errors);
-                ValidateForks(nodes, errors);
-                ValidateMerges(nodes, errors);
+                ValidateForkContracts(nodes, errors);
                 DetectCycles(nodes, errors);
 
                 totalErrors += errors.Count;
@@ -87,8 +86,7 @@ namespace Game.Road.Editor.Validation
             var warnings = new List<string>();
 
             ValidateNodes(nodes, errors);
-            ValidateForks(nodes, errors);
-            ValidateMerges(nodes, errors);
+            ValidateForkContracts(nodes, errors);
             DetectCycles(nodes, errors);
 
             if (errors.Count > 0)
@@ -116,8 +114,16 @@ namespace Game.Road.Editor.Validation
                     errors.Add($"{node.name}: spline length = 0");
                 }
 
-                if (node.LaneCount <= 0)
-                    errors.Add($"{node.name}: LaneCount must be > 0 (currently {node.LaneCount})");
+                bool hasAnyActiveLane = false;
+                if (node.LeftEdgeProfile != null && node.RightEdgeProfile != null)
+                {
+                    for (int i = 0; i <= 16; i++)
+                    {
+                        if (node.IsLaneActiveAt(i, 0f)) { hasAnyActiveLane = true; break; }
+                    }
+                }
+                if (!hasAnyActiveLane)
+                    errors.Add($"{node.name}: no active lanes at segment start (edge profiles may be empty)");
 
                 if (node.LaneWidth <= 0f)
                     errors.Add($"{node.name}: LaneWidth must be > 0 (currently {node.LaneWidth})");
@@ -139,114 +145,95 @@ namespace Game.Road.Editor.Validation
         }
 
         // ---------------------------------------------------------------------
-        // 2. RoadForkEntryNode specific (internal consistency only)
+        // 2. Fork contracts: edgeProfile consistency (sum of next start-active == current end-active)
         // ---------------------------------------------------------------------
-        private static void ValidateForks(RoadPathNode[] allNodes, List<string> errors)
+        private static void ValidateForkContracts(RoadPathNode[] allNodes, List<string> errors)
         {
             foreach (RoadPathNode node in allNodes)
             {
-                if (!(node is RoadForkEntryNode fork)) continue;
+                if (node == null) continue;
 
-                if (fork.Exits == null || fork.Exits.Length == 0)
+                RoadPathNode[] nextRoads = node.NextRoads;
+                if (nextRoads == null || nextRoads.Length <= 1) continue; // Not a fork (linear or end)
+
+                // Current node end-active lanes from last edgeProfile tile
+                int endActiveCount = GetEndActiveLaneCount(node);
+                if (endActiveCount < 0)
                 {
-                    errors.Add($"{fork.name}: Exits is empty");
+                    errors.Add($"{node.name}: invalid edge profiles, cannot compute end-active lanes");
                     continue;
                 }
 
-                for (int i = 0; i < fork.Exits.Length; i++)
+                int sumStartActive = 0;
+                foreach (RoadPathNode next in nextRoads)
                 {
-                    RoadForkExitNode exit = fork.Exits[i];
-                    if (exit == null)
-                    {
-                        errors.Add($"{fork.name}: Exits[{i}] == null");
-                        continue;
-                    }
+                    if (next == null) continue;
 
-                    if (!ReferenceEquals(exit.Entry, fork))
-                        errors.Add($"{fork.name}: Exits[{i}] ('{exit.name}').Entry does not point to this fork");
-                }
-
-                // Lane coverage by exitFirstLane + exitLaneCount without gaps and overlaps.
-                if (fork.exitFirstLane == null || fork.exitLaneCount == null ||
-                    fork.exitFirstLane.Length != fork.Exits.Length ||
-                    fork.exitLaneCount.Length != fork.Exits.Length)
-                {
-                    errors.Add($"{fork.name}: exitFirstLane/exitLaneCount must have length Exits.Length ({fork.Exits.Length})");
-                }
-                else
-                {
-                    int lanes = fork.LaneCount;
-                    if (lanes <= 0)
+                    // Check reverse reference consistency
+                    bool hasBackRef = false;
+                    RoadPathNode[] prevRoads = next.PreviousRoads;
+                    if (prevRoads != null)
                     {
-                        errors.Add($"{fork.name}: LaneCount <= 0, cannot check lane coverage");
-                    }
-                    else
-                    {
-                        int[] coverage = new int[lanes];
-
-                        for (int i = 0; i < fork.Exits.Length; i++)
+                        foreach (RoadPathNode prev in prevRoads)
                         {
-                            int first = fork.exitFirstLane[i];
-                            int count = fork.exitLaneCount[i];
-
-                            if (count <= 0)
+                            if (ReferenceEquals(prev, node))
                             {
-                                errors.Add($"{fork.name}: exit {i} has non-positive exitLaneCount ({count})");
-                                continue;
+                                hasBackRef = true;
+                                break;
                             }
-
-                            if (first < 0 || first + count > lanes)
-                                errors.Add($"{fork.name}: exit {i} lane range [{first}, {first + count}) outside [0, {lanes})");
-
-                            int from = Mathf.Max(0, first);
-                            int to = Mathf.Min(lanes, first + count);
-                            for (int l = from; l < to; l++) coverage[l]++;
-                        }
-
-                        for (int l = 0; l < lanes; l++)
-                        {
-                            if (coverage[l] == 0)
-                                errors.Add($"{fork.name}: lane {l} is not covered by any exit (gap)");
-                            else if (coverage[l] > 1)
-                                errors.Add($"{fork.name}: lane {l} is covered by {coverage[l]} exits (overlap)");
                         }
                     }
-                }
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // 3. RoadMergeEntryNode specific
-        // ---------------------------------------------------------------------
-        private static void ValidateMerges(RoadPathNode[] allNodes, List<string> errors)
-        {
-            foreach (RoadPathNode node in allNodes)
-            {
-                if (!(node is RoadMergeEntryNode merge)) continue;
-
-                if (merge.Entries == null || merge.Entries.Length == 0)
-                {
-                    errors.Add($"{merge.name}: Entries is empty");
-                    continue;
-                }
-
-                for (int i = 0; i < merge.Entries.Length; i++)
-                {
-                    RoadMergeExitNode entry = merge.Entries[i];
-                    if (entry == null)
+                    if (!hasBackRef)
                     {
-                        errors.Add($"{merge.name}: Entries[{i}] == null");
+                        errors.Add($"{node.name} -> {next.name}: missing reverse reference in PreviousRoads");
+                    }
+
+                    // Next node start-active lanes from first edgeProfile tile
+                    int startActiveCount = GetStartActiveLaneCount(next);
+                    if (startActiveCount < 0)
+                    {
+                        errors.Add($"{next.name}: invalid edge profiles, cannot compute start-active lanes");
                         continue;
                     }
+                    sumStartActive += startActiveCount;
+                }
 
-                    if (!ReferenceEquals(entry.Merge, merge))
-                        errors.Add($"{merge.name}: Entries[{i}] ('{entry.name}').Merge does not point to this merge");
+                if (sumStartActive != endActiveCount)
+                {
+                    errors.Add($"{node.name}: fork contract violated — sum of next start-active lanes ({sumStartActive}) != current end-active lanes ({endActiveCount})");
                 }
             }
         }
 
+        private static int GetStartActiveLaneCount(RoadPathNode node)
+        {
+            int[] left = node.LeftEdgeProfile;
+            int[] right = node.RightEdgeProfile;
+            if (left == null || right == null || left.Length == 0 || right.Length == 0 || left.Length != right.Length)
+                return -1;
+
+            int l = left[0];
+            int r = right[0];
+            if (l < 0 || r < l) return -1;
+            return r - l + 1;
+        }
+
+        private static int GetEndActiveLaneCount(RoadPathNode node)
+        {
+            int[] left = node.LeftEdgeProfile;
+            int[] right = node.RightEdgeProfile;
+            if (left == null || right == null || left.Length == 0 || right.Length == 0 || left.Length != right.Length)
+                return -1;
+
+            int last = left.Length - 1;
+            int l = left[last];
+            int r = right[last];
+            if (l < 0 || r < l) return -1;
+            return r - l + 1;
+        }
+
         // ---------------------------------------------------------------------
-        // 4. Graph connectivity: cycle detection (Road-only, no MapRegion)
+        // 3. Graph connectivity: cycle detection (Road-only, no MapRegion)
         // ---------------------------------------------------------------------
         private static void DetectCycles(RoadPathNode[] nodes, List<string> errors)
         {
@@ -318,23 +305,10 @@ namespace Game.Road.Editor.Validation
 
         private static IEnumerable<RoadPathNode> GetSuccessors(RoadPathNode node)
         {
-            if (node is RoadForkEntryNode fork)
+            foreach (var next in node.NextRoads)
             {
-                if (fork.Exits != null)
-                {
-                    foreach (RoadForkExitNode exit in fork.Exits)
-                        yield return exit;
-                }
-                yield break;
+                if (next != null) yield return next;
             }
-
-            if (node is RoadMergeExitNode mergeExit)
-            {
-                yield return mergeExit.Merge;
-                yield break;
-            }
-
-            yield return node.nextRoad;
         }
 
         // ---------------------------------------------------------------------

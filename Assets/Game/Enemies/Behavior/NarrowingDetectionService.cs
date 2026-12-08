@@ -32,17 +32,22 @@ namespace Game.Enemies.Behavior
 			}
 
 			IRoadPath targetPath = sample.Path;
-			int laneCount = targetPath.LaneCount;
+			int laneCount = 0;
+			if (targetPath != null)
+			{
+				for (int i = 0; i <= 16; i++)
+					if (targetPath.IsLaneActiveAt(i, sample.DistanceAlong)) laneCount++;
+			}
 			if (laneCount <= 0) return false;
 
-			int checkLane = Mathf.Clamp(desiredLane, 0, laneCount - 1);
+			int checkLane = Mathf.Max(0, desiredLane);
 			if (targetPath.IsLaneActiveAt(checkLane, sample.DistanceAlong))
 				return false;
 
 			// Ищем ближайшую активную полосу от checkLane
 			int bestLane = -1;
 			int bestDist = int.MaxValue;
-			for (int i = 0; i < laneCount; i++)
+			for (int i = 0; i <= 16; i++)
 			{
 				if (!targetPath.IsLaneActiveAt(i, sample.DistanceAlong)) continue;
 				int dist = Mathf.Abs(i - checkLane);

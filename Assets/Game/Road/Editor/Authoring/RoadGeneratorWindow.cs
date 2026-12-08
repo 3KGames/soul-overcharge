@@ -15,8 +15,6 @@ namespace Game.Road.Editor.Authoring
 	{
 		public enum TransitionType { Narrowing, Widening }
 
-		public enum NodeType { Linear, ForkEntry, ForkExit, MergeEntry, MergeExit }
-
 		[Serializable]
 		public class TransitionData
 		{
@@ -49,8 +47,6 @@ namespace Game.Road.Editor.Authoring
 		private RoadPathNode previousRoad;
 		private RoadPathNode nextRoad;
 		private RoadPathNode roadView;
-
-		private NodeType selectedNodeType = NodeType.Linear;
 
 		private int laneCount = 3;
 		private bool zeroYCoordinates = true;
@@ -115,16 +111,6 @@ namespace Game.Road.Editor.Authoring
 
 			targetSpline = (SplineComputer)EditorGUILayout.ObjectField("Целевой Сплайн", targetSpline, typeof(SplineComputer), true);
 			settings = (RoadSettingsSO)EditorGUILayout.ObjectField("Настройки (SO)", settings, typeof(RoadSettingsSO), false);
-			
-			// Node type selection (only if no RoadPathNode exists yet)
-			if (targetSpline != null && !targetSpline.TryGetComponent<RoadPathNode>(out _))
-			{
-				selectedNodeType = (NodeType)EditorGUILayout.EnumPopup("Тип ноды", selectedNodeType);
-			}
-			else if (targetSpline != null && targetSpline.TryGetComponent<RoadPathNode>(out var existingNode))
-			{
-				EditorGUILayout.LabelField("Тип ноды", existingNode.GetType().Name);
-			}
 
 			laneCount = EditorGUILayout.IntSlider("Количество полос", laneCount, 1, 11);
 			zeroYCoordinates = EditorGUILayout.Toggle("Занулить Y сплайна", zeroYCoordinates);
@@ -308,16 +294,7 @@ namespace Game.Road.Editor.Authoring
 		{
 			if (!targetSpline.TryGetComponent<RoadPathNode>(out roadView))
 			{
-				Type nodeType = selectedNodeType switch
-				{
-					NodeType.Linear => typeof(RoadLinearNode),
-					NodeType.ForkEntry => typeof(RoadForkEntryNode),
-					NodeType.ForkExit => typeof(RoadForkExitNode),
-					NodeType.MergeEntry => typeof(RoadMergeEntryNode),
-					NodeType.MergeExit => typeof(RoadMergeExitNode),
-					_ => typeof(RoadLinearNode)
-				};
-				roadView = Undo.AddComponent(targetSpline.gameObject, nodeType) as RoadPathNode;
+				roadView = Undo.AddComponent<RoadPathNode>(targetSpline.gameObject);
 			}
 		}
 
@@ -710,32 +687,32 @@ namespace Game.Road.Editor.Authoring
 
 		private void ApplyRoadViewData(RoadLayout layout)
 		{
-			// roadView expects VISUAL lanes (0..VisualLaneCount-1).
-			// Internal profiles/topology use EFFECTIVE lanes (0..EffectiveLaneCount-1).
-			// Mapping:
-			//   Effective 0 = left half-edge → visual lane 0 (left edge)
-			//   Effective 1..VisualLaneCount-1 = center lanes → visual lanes 1..VisualLaneCount-1
-			//   Effective VisualLaneCount = right half-edge → visual lane VisualLaneCount-1 (right edge)
-			// So: leftEdgeVisual = leftEdgeProfile (no shift, clamp)
-			//     rightEdgeVisual = rightEdgeProfile - 1 (shift right half-edge to last visual lane)
-			
-			// Use new encapsulated API
-			roadView.Initialize(VisualLaneCount, settings.laneWidth);
-			roadView.previousRoad = previousRoad;
-			roadView.nextRoad = nextRoad;
+			roadView.Initialize(settings.laneWidth);
 
-			// Convert edge profiles
 			int totalTiles = layout.TotalTiles;
 			int[] leftEdgeVisual = new int[totalTiles];
 			int[] rightEdgeVisual = new int[totalTiles];
+			int[] splineOffsetHalfLanes = new int[totalTiles];
+
 			for (int i = 0; i < totalTiles; i++)
 			{
-				leftEdgeVisual[i] = Mathf.Clamp(leftEdgeProfile[i], 0, VisualLaneCount - 1);
-				rightEdgeVisual[i] = Mathf.Clamp(rightEdgeProfile[i] - 1, 0, VisualLaneCount - 1);
-			}
-			roadView.SetProfiles(leftEdgeVisual, rightEdgeVisual);
-		}
+				int leftEff = leftEdgeProfile[i];
+				int rightEff = rightEdgeProfile[i];
 
+				splineOffsetHalfLanes[i] = leftEff + rightEff - VisualLaneCount;
+
+				int leftVis = Mathf.Clamp(leftEff, 0, VisualLaneCount - 1);
+				int rightVis = leftEff == rightEff
+					? leftVis
+					: Mathf.Clamp(rightEff - 1, leftVis, VisualLaneCount - 1);
+
+				leftEdgeVisual[i] = leftVis;
+				rightEdgeVisual[i] = rightVis;
+			}
+
+			roadView.SetProfiles(leftEdgeVisual, rightEdgeVisual, splineOffsetHalfLanes);
+		}
+		
 		private void SetLayerRecursively(GameObject obj, int newLayer)
 		{
 			if (obj == null) return;

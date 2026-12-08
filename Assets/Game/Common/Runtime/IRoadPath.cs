@@ -35,22 +35,28 @@ namespace Game.Common.Runtime
         (float left, float right) GetRoadWidthAt(float distance);
 
         /// <summary>
-        /// Lateral offset of the lane center relative to the spline center (meters).
-        /// Contract for RoadDebugVisualizer (lane center gizmos) and for traffic navigation.
+        /// Lateral offset of the lane center relative to the spline, in meters, at the given distance.
+        /// Uses per-tile road-center offset (half-lane units) so spline may be at road center,
+        /// between lanes, or off-center.
         /// </summary>
-        float GetLaneOffset(int laneIndex);
+        float GetLaneOffset(int laneIndex, float distance);
 
         /// <summary>
-        /// Number of lanes on this segment.
-        /// Contract for RoadDebugVisualizer (lane iteration bounds) and for traffic navigation.
-        /// </summary>
-        int LaneCount { get; }
-
-        /// <summary>
-        /// Width of a single lane in meters.
-        /// Contract for consumers that need a constant lane width (e.g., lane-change logic).
-        /// </summary>
         float LaneWidth { get; }
+
+        /// <summary>
+        /// All next links of this node, ordered left-to-right.
+        /// For linear nodes there is at most one next link; for fork nodes several.
+        /// Contract for graph traversal (walking next links) and for lane-based routing
+        /// (selection between links via TryGetNextPath / GetNextPaths).
+        /// </summary>
+        IReadOnlyList<IRoadPath> NextPaths { get; }
+
+        /// <summary>
+        /// All previous links of this node, ordered.
+        /// Contract for backward navigation (moving back across segment boundaries).
+        /// </summary>
+        IReadOnlyList<IRoadPath> PreviousPaths { get; }
 
         /// <summary>
         /// Attempts to get the next segment for the given lane, if one exists.
@@ -63,12 +69,6 @@ namespace Game.Common.Runtime
         /// Contract for traffic navigation (SplineFollower follows GetNextPaths to cross the segment boundary).
         /// </summary>
         IEnumerable<IRoadPath> GetNextPaths(int laneIndex);
-
-        /// <summary>
-        /// Previous segment (for backward navigation).
-        /// Contract for traffic navigation (RoadTrackingService moves back across the segment boundary).
-        /// </summary>
-        IRoadPath PreviousPath { get; }
 
         /// <summary>
         /// Closest sample on the spline to the given world position.

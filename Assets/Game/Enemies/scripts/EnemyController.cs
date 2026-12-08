@@ -154,7 +154,7 @@ namespace Game.Enemies
             int startLane = RandomLane(segment);
             Follower.SetPath(segment, startLane, 0f);
             Follower.Speed = BaseSpeed;
-            Debug.Log($"[EnemyController:{name}] InitializeWithSegment: segment={segment?.GetType().Name} lane={startLane} speed={BaseSpeed} LaneCount={segment?.LaneCount} Length={segment?.Length}");
+            Debug.Log($"[EnemyController:{name}] InitializeWithSegment: segment={segment?.GetType().Name} lane={startLane} speed={BaseSpeed} Length={segment?.Length}");
         }
         
         /// <summary>Despawn cleanup. Override for effects.</summary>
@@ -171,7 +171,7 @@ namespace Game.Enemies
             
             // Pick only active lanes at segment start
             var activeLanes = new List<int>();
-            for (int i = 0; i < path.LaneCount; i++)
+            for (int i = 0; i <= 16; i++)
                 if (path.IsLaneActiveAt(i, 0f))
                     activeLanes.Add(i);
             

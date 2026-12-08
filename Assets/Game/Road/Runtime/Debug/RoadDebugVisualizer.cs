@@ -26,8 +26,7 @@ namespace Game.Road.Runtime.Debug
             if (CurrentPath == null) return;
             
             float length = CurrentPath.Length;
-            int laneCount = CurrentPath.LaneCount;
-            if (length <= 0f || laneCount <= 0) return;
+            if (length <= 0f) return;
             
             // 1. Road width (left/right edges)
             if (ShowWidth)
@@ -52,12 +51,11 @@ namespace Game.Road.Runtime.Debug
             {
                 Gizmos.color = LaneColor;
                 
-                for (int lane = 0; lane < laneCount; lane++)
+                for (int lane = 0; lane <= 16; lane++)
                 {
                     // Skip lanes that don't exist at segment start
                     if (!CurrentPath.IsLaneActiveAt(lane, 0f)) continue;
                     
-                    float offset = CurrentPath.GetLaneOffset(lane);
                     Vector3 prevPos = Vector3.zero;
                     bool first = true;
                     
@@ -67,6 +65,7 @@ namespace Game.Road.Runtime.Debug
                         if (!CurrentPath.IsLaneActiveAt(lane, d)) continue;
                         
                         var sample = CurrentPath.SampleAtDistance(d);
+                        float offset = CurrentPath.GetLaneOffset(lane, d);
                         Vector3 pos = sample.position + sample.right * offset;
                         
                         if (!first)

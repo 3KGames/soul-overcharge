@@ -46,7 +46,7 @@ namespace Game.Common.Runtime.Movement
         public void SetPath(IRoadPath path, int lane = 0, float startDistance = 0f)
         {
             CurrentPath = path;
-            CurrentLane = Mathf.Clamp(lane, 0, path != null ? path.LaneCount - 1 : 0);
+            CurrentLane = Mathf.Max(0, lane);
             DistanceAlongPath = Mathf.Max(0f, startDistance);
             IsTransitioning = false;
             NextPath = null;
@@ -54,7 +54,22 @@ namespace Game.Common.Runtime.Movement
             
             if (path != null)
             {
-                _targetLaneOffset = path.GetLaneOffset(CurrentLane);
+                if (!path.IsLaneActiveAt(CurrentLane, DistanceAlongPath))
+                {
+                    // No LaneCount equivalent: find nearest active lane at start distance.
+                    if (!path.IsLaneActiveAt(0, DistanceAlongPath))
+                    {
+                        for (int i = 1; i <= 16; i++)
+                        {
+                            if (path.IsLaneActiveAt(i, DistanceAlongPath)) { CurrentLane = i; break; }
+                        }
+                    }
+                    else
+                    {
+                        CurrentLane = 0;
+                    }
+                }
+                _targetLaneOffset = path.GetLaneOffset(CurrentLane, DistanceAlongPath);
                 _currentLaneOffset = _targetLaneOffset;
                 _lateralVelocity = 0f;
             }
@@ -63,7 +78,7 @@ namespace Game.Common.Runtime.Movement
         public void RequestLaneChange(int targetLane)
         {
             if (CurrentPath == null) return;
-            targetLane = Mathf.Clamp(targetLane, 0, CurrentPath.LaneCount - 1);
+            targetLane = Mathf.Max(0, targetLane);
             if (targetLane == CurrentLane) return;
             
             // Validate lane is active at current position
@@ -72,10 +87,10 @@ namespace Game.Common.Runtime.Movement
                 // Find nearest active lane in the direction of the request
                 int direction = (int)Mathf.Sign(targetLane - CurrentLane);
                 int candidate = CurrentLane;
-                for (int i = 1; i < CurrentPath.LaneCount; i++)
+                for (int i = 1; i <= 16; i++)
                 {
                     int testLane = CurrentLane + direction * i;
-                    if (testLane < 0 || testLane >= CurrentPath.LaneCount) break;
+                    if (testLane < 0) break;
                     if (CurrentPath.IsLaneActiveAt(testLane, DistanceAlongPath))
                     {
                         candidate = testLane;
@@ -88,7 +103,7 @@ namespace Game.Common.Runtime.Movement
             if (targetLane == CurrentLane) return;
             
             CurrentLane = targetLane;
-            _targetLaneOffset = CurrentPath.GetLaneOffset(CurrentLane);
+            _targetLaneOffset = CurrentPath.GetLaneOffset(CurrentLane, DistanceAlongPath);
         }
         
         public void RequestLaneChangeOffset(float offsetDelta)
@@ -97,24 +112,24 @@ namespace Game.Common.Runtime.Movement
             if (CurrentPath == null) return;
             float newOffset = _targetLaneOffset + offsetDelta;
             // Clamp to valid lane range
-            float minOffset = CurrentPath.GetLaneOffset(0);
-            float maxOffset = CurrentPath.GetLaneOffset(CurrentPath.LaneCount - 1);
+            float minOffset = CurrentPath.GetLaneOffset(0, DistanceAlongPath);
+            float maxOffset = CurrentPath.GetRoadWidthAt(DistanceAlongPath).right;
             _targetLaneOffset = Mathf.Clamp(newOffset, minOffset, maxOffset);
             
             // Snap to nearest ACTIVE lane
             float bestDist = float.MaxValue;
-            for (int i = 0; i < CurrentPath.LaneCount; i++)
+            for (int i = 0; i <= 16; i++)
             {
                 if (!CurrentPath.IsLaneActiveAt(i, DistanceAlongPath)) continue;
                 
-                float dist = Mathf.Abs(CurrentPath.GetLaneOffset(i) - _targetLaneOffset);
+                float dist = Mathf.Abs(CurrentPath.GetLaneOffset(i, DistanceAlongPath) - _targetLaneOffset);
                 if (dist < bestDist)
                 {
                     bestDist = dist;
                     CurrentLane = i;
                 }
             }
-            _targetLaneOffset = CurrentPath.GetLaneOffset(CurrentLane);
+            _targetLaneOffset = CurrentPath.GetLaneOffset(CurrentLane, DistanceAlongPath);
         }
         
         public void SetSpeed(float speed)
@@ -166,14 +181,14 @@ namespace Game.Common.Runtime.Movement
                     // Clamp current lane to next path's valid range FIRST
                     if (nextPath != null)
                     {
-                        CurrentLane = Mathf.Clamp(CurrentLane, 0, nextPath.LaneCount - 1);
+                        CurrentLane = Mathf.Max(0, CurrentLane);
                     
                         // Validate current lane exists on next path at start (distance=0)
                         if (!nextPath.IsLaneActiveAt(CurrentLane, 0f))
                         {
                             // Find nearest active lane on next path
                             int candidateLane = CurrentLane;
-                            for (int i = 1; i < nextPath.LaneCount; i++)
+                            for (int i = 1; i <= 16; i++)
                             {
                                 // Check both directions
                                 int leftLane = CurrentLane - i;
@@ -185,7 +200,7 @@ namespace Game.Common.Runtime.Movement
                                     candidateLane = leftLane;
                                     found = true;
                                 }
-                                else if (rightLane < nextPath.LaneCount && nextPath.IsLaneActiveAt(rightLane, 0f))
+                                else if (nextPath.IsLaneActiveAt(rightLane, 0f))
                                 {
                                     candidateLane = rightLane;
                                     found = true;
@@ -195,7 +210,7 @@ namespace Game.Common.Runtime.Movement
                             }
                             CurrentLane = candidateLane;
                         }
-                        _targetLaneOffset = nextPath.GetLaneOffset(CurrentLane);
+                        _targetLaneOffset = nextPath.GetLaneOffset(CurrentLane, 0f);
                         _currentLaneOffset = _targetLaneOffset;
                         _lateralVelocity = 0f;
                     }

@@ -84,11 +84,7 @@ namespace Game.Level.Runtime
 			public bool ownsSegment = true; // False for fork exits sharing MapRegion with fork entry
 		}
 
-		private class ExitViewData
-		{
-			public RoadPathNode view;
-			public int exitIndex;
-		}
+
 
 		private class BranchCursor
 		{
@@ -296,17 +292,14 @@ namespace Game.Level.Runtime
 			// entryLanes calculation kept for reference if needed elsewhere:
 			int entryLanes = isFork ? layout.Exits.Sum(e => seg.exitPoints[e.exitIndex].NumLanes) : seg.exitPoints[layout.Exits[0].exitIndex].NumLanes;
 
-			if (isFork && entryView is RoadForkEntryNode forkEntry)
+			if (isFork && entryView.NextRoads.Length > 1)
 			{
-				// ForkEntry and its Exits are already configured on prefab.
-				// Just ensure Exit references are set (they should be from prefab).
-				var exitViews = forkEntry.Exits;
-				// No Configure call - values are from prefab.
-
-				for (int i = 0; i < exitViews.Length; i++)
+				// Fork: iterate over nextRoads (left-to-right order per contract)
+				var nextRoads = entryView.NextRoads;
+				for (int i = 0; i < nextRoads.Length; i++)
 				{
-					var cv = exitViews[i];
-					if (cv == null) continue;
+					var nextView = nextRoads[i];
+					if (nextView == null) continue;
 
 					var exitNode = new RoadNode
 					{
@@ -316,7 +309,6 @@ namespace Game.Level.Runtime
 						children = new RoadNode[1],
 						biome = node.biome,
 						ownsSegment = false,
-						customData = new ExitViewData { view = cv, exitIndex = i }
 					};
 
 					node.children[i] = exitNode;
@@ -325,7 +317,7 @@ namespace Game.Level.Runtime
 					{
 						owner = exitNode,
 						exitIndex = 0,
-						exitTransform = seg.exitPoints[layout.Exits[i].exitIndex].transform,
+						exitTransform = nextView.Spline != null ? nextView.Spline.transform : seg.exitPoints[layout.Exits[i].exitIndex].transform,
 						lanes = exitLanes,
 						cell = c.cell + Rot(layout.Exits[i].nextCell, c.heading),
 						heading = (c.heading + layout.Exits[i].turn) & 3,
@@ -400,7 +392,7 @@ namespace Game.Level.Runtime
 		{
 			var entryViews = seg.GetEntryViews();
 			if (entryViews.Length > 0) return entryViews[0];
-			var forkEntry = allViews.FirstOrDefault(v => v is RoadForkEntryNode);
+			var forkEntry = allViews.FirstOrDefault(v => v.NextRoads.Length > 1);
 			if (forkEntry != null) return forkEntry;
 			return allViews.FirstOrDefault(v => v.Spline != null) ?? allViews.FirstOrDefault();
 		}
@@ -432,19 +424,24 @@ namespace Game.Level.Runtime
 			if (c.owner != null)
 			{
 				RoadPathNode prevView = null;
-				if (c.owner.customData is ExitViewData evd)
-				{
-					prevView = evd.view; // We came from an exit view of a fork
-				}
-				else if (c.owner.segment != null)
+				if (c.owner.segment != null)
 				{
 					prevView = c.owner.segment.GetExitViews().FirstOrDefault();
 				}
 
 				if (prevView != null)
 				{
-					prevView.nextRoad = view;
-					view.previousRoad = prevView;
+					// Add view to prevView's NextRoads
+					var prevNexts = new List<RoadPathNode>(prevView.NextRoads);
+					if (!prevNexts.Contains(view))
+						prevNexts.Add(view);
+					prevView.NextRoads = prevNexts.ToArray();
+
+					// Add prevView to view's PreviousRoads
+					var viewPrevs = new List<RoadPathNode>(view.PreviousRoads);
+					if (!viewPrevs.Contains(prevView))
+						viewPrevs.Add(prevView);
+					view.PreviousRoads = viewPrevs.ToArray();
 				}
 
 				c.owner.children[c.exitIndex] = node;
@@ -634,10 +631,14 @@ namespace Game.Level.Runtime
 				// Clear graph connections on ForkEntry
 				if (fork.segment != null)
 				{
-					var fv = fork.segment.GetEntryViews().FirstOrDefault() as RoadForkEntryNode;
-					if (fv != null && fv.Exits != null && i < fv.Exits.Length && fv.Exits[i] != null)
+					var forkNode = fork.segment.GetEntryViews().FirstOrDefault(v => v.NextRoads.Length > 1);
+					if (forkNode != null && i < forkNode.NextRoads.Length && forkNode.NextRoads[i] != null)
 					{
-						fv.Exits[i].previousRoad = null;
+						// Clear previousRoads of the i-th next
+						var next = forkNode.NextRoads[i];
+						var newPrevs = new List<RoadPathNode>(next.PreviousRoads);
+						newPrevs.RemoveAll(p => p == forkNode);
+						next.PreviousRoads = newPrevs.ToArray();
 					}
 				}
 			}

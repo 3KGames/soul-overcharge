@@ -173,46 +173,39 @@ namespace Game.Level.Editor.Validation
             if (exitViews.Length != expectedExitCount)
                 errors.Add($"Boundary: GetExitViews().Length ({exitViews.Length}) != exitPoints.Length ({expectedExitCount}) в '{region.name}'");
 
-            // Порядок выходов для вилки должен совпадать с exitPoints[]
-            foreach (RoadPathNode node in region.GetComponentsInChildren<RoadPathNode>(true))
+            // Найти ноду-вилку в сегменте (NextRoads.Length > 1)
+            var views = region.GetComponentsInChildren<RoadPathNode>(true);
+            var forkNode = views.FirstOrDefault(v => v.NextRoads.Length > 1);
+
+            if (forkNode != null)
             {
-                if (!(node is RoadForkEntryNode fork)) continue;
-                if (fork.Exits == null || fork.Exits.Length == 0) continue;
+                // Проверка количества выходов: exitViews должны соответствовать forkNode.NextRoads
+                // (GetExitViews() уже возвращает их в порядке NextRoads)
+                if (exitViews.Length != forkNode.NextRoads.Length)
+                    errors.Add($"Order: GetExitViews().Length ({exitViews.Length}) != forkNode.NextRoads.Length ({forkNode.NextRoads.Length}) для '{forkNode.name}' в '{region.name}'");
 
-                if (exitViews.Length != fork.Exits.Length)
-                    errors.Add($"Order: GetExitViews().Length ({exitViews.Length}) != fork.Exits.Length ({fork.Exits.Length}) для '{fork.name}' в '{region.name}'");
-
-                int orderedCount = Mathf.Min(exitViews.Length, fork.Exits.Length);
-                for (int i = 0; i < orderedCount; i++)
-                {
-                    if (!ReferenceEquals(exitViews[i], fork.Exits[i]))
-                        errors.Add($"Order: GetExitViews()[{i}] ('{exitViews[i]?.name}') != fork.Exits[{i}] ('{fork.Exits[i]?.name}') в '{region.name}'");
-                }
-
-                // Позиционная проверка (warning): конец сплайна выхода рядом со своей exitPoint.
+                // Позиционная проверка (warning): конец сплайна следующей ноды рядом со своей exitPoint.
                 if (region.exitPoints != null)
                 {
-                    int c = Mathf.Min(fork.Exits.Length, region.exitPoints.Length);
+                    int c = Mathf.Min(forkNode.NextRoads.Length, region.exitPoints.Length);
                     for (int i = 0; i < c; i++)
                     {
-                        RoadForkExitNode exit = fork.Exits[i];
+                        var nextNode = forkNode.NextRoads[i];
                         ConnectionPoint cp = region.exitPoints[i];
-                        if (exit == null || cp == null) continue;
+                        if (nextNode == null || cp == null) continue;
 
-                        var spline = exit.GetComponent<Dreamteck.Splines.SplineComputer>();
+                        var spline = nextNode.Spline;
                         if (spline == null) continue;
 
                         try
                         {
                             float dist = Vector3.Distance(spline.Evaluate(1).position, cp.transform.position);
                             if (dist > cellSize)
-                                warnings.Add($"Order: сплайн конца fork.Exits[{i}] ('{exit.name}') в {dist:0.0}м от exitPoints[{i}] ('{cp.name}') в '{region.name}'");
+                                warnings.Add($"Order: сплайн конца NextRoads[{i}] ('{nextNode.name}') в {dist:0.0}м от exitPoints[{i}] ('{cp.name}') в '{region.name}'");
                         }
                         catch { /* игнорируем */ }
                     }
                 }
-
-                break;
             }
         }
 
@@ -223,27 +216,46 @@ namespace Game.Level.Editor.Validation
         {
             if (region.entryPoint == null) return;
 
-            foreach (RoadPathNode node in region.GetComponentsInChildren<RoadPathNode>(true))
+            var views = region.GetComponentsInChildren<RoadPathNode>(true);
+            var forkNode = views.FirstOrDefault(v => v.NextRoads.Length > 1);
+            if (forkNode == null) return;
+
+            // Active lane count at fork end (last edge profile tile) == entryPoint.NumLanes
+            int forkLaneCount = 0;
+            var forkLeft = forkNode.LeftEdgeProfile;
+            var forkRight = forkNode.RightEdgeProfile;
+            if (forkLeft != null && forkRight != null && forkLeft.Length > 0)
             {
-                if (!(node is RoadForkEntryNode fork)) continue;
+                int last = forkLeft.Length - 1;
+                int l = forkLeft[last];
+                int r = forkRight[last];
+                if (l >= 0 && r >= l) forkLaneCount = r - l + 1;
+            }
+            if (forkLaneCount != region.entryPoint.NumLanes)
+                errors.Add($"{forkNode.name}: end-active lanes ({forkLaneCount}) != entryPoint.NumLanes ({region.entryPoint.NumLanes}) в '{region.name}'");
 
-                // LaneCount вилки == entryPoint.NumLanes
-                if (fork.LaneCount != region.entryPoint.NumLanes)
-                    errors.Add($"{fork.name}: LaneCount ({fork.LaneCount}) != entryPoint.NumLanes ({region.entryPoint.NumLanes}) в '{region.name}'");
-
-                // LaneCount каждого выхода == соответствующей exitPoint.NumLanes
-                if (region.exitPoints != null && fork.Exits != null)
+            // LaneCount каждого выхода == соответствующей exitPoint.NumLanes
+            if (region.exitPoints != null && forkNode.NextRoads != null)
+            {
+                int c = Mathf.Min(forkNode.NextRoads.Length, region.exitPoints.Length);
+                for (int i = 0; i < c; i++)
                 {
-                    int c = Mathf.Min(fork.Exits.Length, region.exitPoints.Length);
-                    for (int i = 0; i < c; i++)
-                    {
-                        RoadForkExitNode exit = fork.Exits[i];
-                        ConnectionPoint cp = region.exitPoints[i];
-                        if (exit == null || cp == null) continue;
+                    var nextNode = forkNode.NextRoads[i];
+                    ConnectionPoint cp = region.exitPoints[i];
+                    if (nextNode == null || cp == null) continue;
 
-                        if (exit.LaneCount != cp.NumLanes)
-                            errors.Add($"{fork.name}: Exits[{i}] ('{exit.name}') LaneCount ({exit.LaneCount}) != exitPoints[{i}].NumLanes ({cp.NumLanes}) в '{region.name}'");
+                    // Start-active lanes of the next node (first edge profile tile) == cp.NumLanes
+                    int nextLaneCount = 0;
+                    var nextLeft = nextNode.LeftEdgeProfile;
+                    var nextRight = nextNode.RightEdgeProfile;
+                    if (nextLeft != null && nextRight != null && nextLeft.Length > 0)
+                    {
+                        int l = nextLeft[0];
+                        int r = nextRight[0];
+                        if (l >= 0 && r >= l) nextLaneCount = r - l + 1;
                     }
+                    if (nextLaneCount != cp.NumLanes)
+                        errors.Add($"{forkNode.name}: NextRoads[{i}] ('{nextNode.name}') start-active lanes ({nextLaneCount}) != exitPoints[{i}].NumLanes ({cp.NumLanes}) в '{region.name}'");
                 }
             }
         }

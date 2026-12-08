@@ -41,12 +41,12 @@ namespace Game.Enemies.Behavior
 
             if (!_laneInitialized)
             {
-                _desiredLane = Mathf.Clamp(model.CurrentLane, 0, Mathf.Max(0, model.CurrentPath.LaneCount - 1));
+                _desiredLane = Mathf.Max(0, model.CurrentLane);
                 _laneInitialized = true;
             }
-            else if (model.CurrentPath.LaneCount > 0)
+            else if (model.CurrentPath != null)
             {
-                _desiredLane = Mathf.Clamp(_desiredLane, 0, model.CurrentPath.LaneCount - 1);
+                _desiredLane = Mathf.Max(0, _desiredLane);
             }
 
             float forwardSpeed = Vector3.Dot(rb.linearVelocity, rb.rotation * Vector3.forward);
@@ -71,7 +71,7 @@ namespace Game.Enemies.Behavior
                 _desiredLane = randomLane;
             }
 
-            float targetOffset = model.CurrentPath.GetLaneOffsetSafe(_desiredLane);
+            float targetOffset = model.CurrentPath.GetLaneOffsetSafe(_desiredLane, model.DistanceAlongPath);
             model.TargetLateralOffset = model.CurrentPath.ClampLateralOffset(
                 model.DistanceAlongPath,
                 targetOffset,

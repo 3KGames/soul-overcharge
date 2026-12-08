@@ -51,7 +51,8 @@ namespace Game.Level.Runtime.Segments
 
 		/// <summary>
 		/// Граничные ноды, через которые трафик ВХОДИТ в this сегмент.
-		/// Внутренние узлы вилок/слияний (ForkExit / MergeExit) исключаются.
+		/// Нода является entry, если у неё нет previousRoads внутри сегмента
+		/// (все предыдущие внешние или их нет).
 		/// </summary>
 		public RoadPathNode[] GetEntryViews()
 		{
@@ -63,10 +64,8 @@ namespace Game.Level.Runtime.Segments
 
 			foreach (var v in views)
 			{
-				// ForkExit/MergeExit — внутренние узлы, к ним трафик не «входит» снаружи
-				if (v is RoadForkExitNode || v is RoadMergeExitNode) continue;
-
-				bool prevOutside = v.previousRoad == null || !internalSet.Contains(v.previousRoad);
+				var prevRoads = v.PreviousRoads;
+				bool prevOutside = prevRoads.Length == 0 || prevRoads.All(p => p == null || !internalSet.Contains(p));
 				if (prevOutside) result.Add(v);
 			}
 
@@ -75,7 +74,9 @@ namespace Game.Level.Runtime.Segments
 
 		/// <summary>
 		/// Граничные ноды, через которые трафик ВЫХОДИТ из сегмента.
-		/// Для вилок порядок задаётся массивом Exits у ForkEntry (совпадает с exitPoints).
+		/// Нода является exit, если у неё нет nextRoads внутри сегмента.
+		/// Для вилок порядок выходов берётся из nextRoads[] (слева направо)
+		/// у той ноды в сегменте, у которой nextRoads.Length > 1.
 		/// </summary>
 		public RoadPathNode[] GetExitViews()
 		{
@@ -87,25 +88,20 @@ namespace Game.Level.Runtime.Segments
 
 			foreach (var v in views)
 			{
-				// ForkExit/MergeExit — внутренние узлы
-				if (v is RoadForkExitNode || v is RoadMergeExitNode) continue;
-
-				bool nextOutside = v.nextRoad == null || !internalSet.Contains(v.nextRoad);
+				var nextRoads = v.NextRoads;
+				bool nextOutside = nextRoads.Length == 0 || nextRoads.All(n => n == null || !internalSet.Contains(n));
 				if (nextOutside) result.Add(v);
 			}
 
-			// Для вилок порядок должен соответствовать exitPoints
-			if (views.Any(v => v is RoadForkEntryNode fork && fork.Exits != null && fork.Exits.Length > 0))
+			// Для вилок: упорядочиваем выходы по nextRoads[] ноды-вилки (nextRoads.Length > 1)
+			var forkNode = views.FirstOrDefault(v => v.NextRoads.Length > 1);
+			if (forkNode != null)
 			{
 				var orderedResult = new List<RoadPathNode>();
-				var forkEntry = views.FirstOrDefault(v => v is RoadForkEntryNode) as RoadForkEntryNode;
-				if (forkEntry != null && forkEntry.Exits != null)
+				foreach (var next in forkNode.NextRoads)
 				{
-					foreach (var exit in forkEntry.Exits)
-					{
-						if (exit != null && result.Contains(exit))
-							orderedResult.Add(exit);
-					}
+					if (next != null && result.Contains(next))
+						orderedResult.Add(next);
 				}
 				if (orderedResult.Count > 0)
 					return orderedResult.ToArray();
