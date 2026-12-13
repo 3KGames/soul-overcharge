@@ -7047,7 +7047,7 @@ MonoBehaviour:
     weightFork: 8
     straightPrefabs:
     - {fileID: 8545565238388433368, guid: 602816569ce130e48b0bf43d6409096c, type: 3}
-    - {fileID: 8545565238388433368, guid: f868071f403e29f42817a7d64eb37d9c, type: 3}
+    - {fileID: 8545565238388433368, guid: f6f2ee3dd5cd10547b85dfcbbe7611b0, type: 3}
     turnLeftPrefabs: []
     turnRightPrefabs: []
     hillUpPrefabs: []

@@ -82,6 +82,7 @@ namespace Game.Level.Runtime
 			public RoadBiomeTag biome;
 			public object customData;
 			public bool ownsSegment = true; // False for fork exits sharing MapRegion with fork entry
+			public RoadPathNode ExitView;
 		}
 
 
@@ -309,6 +310,7 @@ namespace Game.Level.Runtime
 						children = new RoadNode[1],
 						biome = node.biome,
 						ownsSegment = false,
+						ExitView = nextView,
 					};
 
 					node.children[i] = exitNode;
@@ -317,7 +319,7 @@ namespace Game.Level.Runtime
 					{
 						owner = exitNode,
 						exitIndex = 0,
-						exitTransform = nextView.Spline != null ? nextView.Spline.transform : seg.exitPoints[layout.Exits[i].exitIndex].transform,
+						exitTransform = seg.exitPoints[layout.Exits[i].exitIndex].transform,
 						lanes = exitLanes,
 						cell = c.cell + Rot(layout.Exits[i].nextCell, c.heading),
 						heading = (c.heading + layout.Exits[i].turn) & 3,
@@ -423,8 +425,8 @@ namespace Game.Level.Runtime
 			// Link to previous segment's exit view (fork exit or linear node)
 			if (c.owner != null)
 			{
-				RoadPathNode prevView = null;
-				if (c.owner.segment != null)
+				RoadPathNode prevView = c.owner.ExitView;
+				if (prevView == null && c.owner.segment != null)
 				{
 					prevView = c.owner.segment.GetExitViews().FirstOrDefault();
 				}
