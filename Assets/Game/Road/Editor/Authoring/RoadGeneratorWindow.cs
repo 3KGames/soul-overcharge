@@ -593,6 +593,16 @@ namespace Game.Road.Editor.Authoring
 			spawned.name = objName;
 
 			Undo.RegisterCreatedObjectUndo(spawned, "Spawn Transition");
+
+			// Ensure a MeshCollider exists on the transition object
+			if (!spawned.TryGetComponent<MeshCollider>(out _))
+			{
+				if (spawned.TryGetComponent<MeshFilter>(out var mf) && mf.sharedMesh != null)
+				{
+					var mc = Undo.AddComponent<MeshCollider>(spawned);
+					mc.sharedMesh = mf.sharedMesh;
+				}
+			}
 		}
 
 		private void SpawnDecals(RoadLayout layout)
